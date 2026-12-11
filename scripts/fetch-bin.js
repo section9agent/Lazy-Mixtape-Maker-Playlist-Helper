@@ -24,7 +24,9 @@ async function download(url, dest) {
   const zip = path.join(BIN, 'deno.zip');
   await download(`https://github.com/denoland/deno/releases/latest/download/${denoAssetName()}`, zip);
   if (process.platform === 'win32') {
-    execFileSync('powershell', ['-NoProfile', '-Command', `Expand-Archive -Force -LiteralPath '${zip}' -DestinationPath '${BIN}'`]);
+    // Windows 10 and later ship bsdtar, which unpacks zip files. Use it by full path so Git's tar isn't picked.
+    const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+    execFileSync(tar, ['-xf', zip, '-C', BIN]);
   }
   else execFileSync('unzip', ['-o', '-q', zip, '-d', BIN]);
 
