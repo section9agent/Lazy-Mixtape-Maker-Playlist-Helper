@@ -1,0 +1,518 @@
+// The screens, shared by the desktop app and the Android app. Everything outside this window goes through
+// `window.helper` (desktop: main/preload.js, Android: platform-android.js).
+(function () {
+  'use strict';
+  const H = window.helper;
+  const N = window.HelperNames;
+  const S = window.HelperSession;
+  const $ = (id) => document.getElementById(id);
+  const isDesktop = H.platform === 'desktop';
+  const DONATE_URL = 'https://www.paypal.com/donate/?business=section9agent%40hotmail.com&no_recurring=0&item_name=Lazy+Mixtape+Maker&currency_code=USD';
+  const GITHUB_URL = 'https://github.com/section9agent/Lazy-Mixtape-Maker-Playlist-Helper';
+
+  const state = {
+    name: '',
+    created: '',
+    tracks: [],
+    status: {},          // track id -> { cls, text }
+    settings: {},
+    lastBuild: null,     // { dir, playlistFile }
+    building: false,
+  };
+
+  // ---------- small helpers ----------
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  function log(msg, kind) {
+    const line = el('div', kind || '', msg);
+    $('log').appendChild(line);
+    while ($('log').childNodes.length > 200) $('log').firstChild.remove();
+    $('log').scrollTop = $('log').scrollHeight;
+  }
+
+  async function guard(fn, busyBtn) {
+    if (busyBtn) busyBtn.disabled = true;
+    try {
+      return await fn();
+    } catch (e) {
+      log(e.message || String(e), 'err');
+      return undefined;
+    } finally {
+      if (busyBtn) busyBtn.disabled = false;
+    }
+  }
+
+  function session() {
+    return { name: state.name || 'Untitled mixtape', created: state.created, tracks: state.tracks, settings: {} };
+  }
+
+  function saveDraft() {
+    try {
+      localStorage.setItem('lmmh-draft', S.serialize(session()));
+    } catch (e) {
+      // a draft that can't be saved is not worth an error
+    }
+  }
+
+  function loadDraft() {
+    try {
+      const txt = localStorage.getItem('lmmh-draft');
+      if (txt) setSession(S.parse(txt), true);
+    } catch (e) {
+      // ignore a broken draft
+    }
+  }
+
+  function setSession(s, quiet) {
+    state.name = s.name === 'Untitled mixtape' ? '' : s.name;
+    state.created = s.created;
+    state.tracks = s.tracks.map((t) => ({ ...t }));
+    state.status = {};
+    state.lastBuild = null;
+    $('mixName').value = state.name;
+    renderTracks();
+    if (!quiet) log(`Opened "${s.name}" with ${s.tracks.length} songs.`, 'good');
+  }
+
+  // ---------- adding songs ----------
+  function key(t) {
+    return `${t.source}|${t.videoId || t.url || t.path || (t.artist + t.title + t.filename)}`;
+  }
+
+  function addTracks(list) {
+    const have = new Set(state.tracks.map(key));
+    let added = 0;
+    for (const t of list) {
+      if (have.has(key(t))) continue;
+      const clean = S.cleanTrack({ ...t, id: S.newId() });
+      state.tracks.push(clean);
+      have.add(key(clean));
+      added++;
+    }
+    if (added) {
+      renderTracks();
+      saveDraft();
+    }
+    const skipped = list.length - added;
+    if (list.length > 1 || skipped) log(`Added ${added} song${added === 1 ? '' : 's'}${skipped ? `, ${skipped} already on the list` : ''}.`);
+    return added;
+  }
+
+  // ---------- YouTube Music ----------
+  function renderResults(list) {
+    const box = $('results');
+    box.textContent = '';
+    if (!list.length) {
+      box.appendChild(el('p', 'hint', 'Nothing found. Try other words.'));
+      return;
+    }
+    const have = new Set(state.tracks.map(key));
+    for (const t of list) {
+      const row = el('div', 'result');
+      const img = el('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      if (/^https:\/\//.test(t.thumbnail)) img.src = t.thumbnail;
+      const txt = el('div', 'info');
+      txt.append(el('div', 'title', t.title || '(no title)'), el('div', 'sub', [N.cleanArtist(t.artist), t.album].filter(Boolean).join(' · ')));
+      const add = el('button', 'add', have.has(key(t)) ? '✓' : '+');
+      add.title = 'Add to the mixtape';
+      if (have.has(key(t))) add.classList.add('added');
+      add.addEventListener('click', () => {
+        if (addTracks([t])) {
+          add.textContent = '✓';
+          add.classList.add('added');
+        }
+      });
+      row.append(img, txt, el('span', 'dur', t.duration ? N.fmtTime(t.duration) : ''), add);
+      box.appendChild(row);
+    }
+  }
+
+  $('searchForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = $('searchBox').value.trim();
+    if (!q) return;
+    const btn = e.submitter || $('searchForm').querySelector('button');
+    $('results').textContent = '';
+    $('results').appendChild(el('p', 'hint', 'Searching…'));
+    guard(async () => renderResults(await H.search(q)), btn).then((r) => {
+      if (r === undefined && !$('results').querySelector('.result')) {
+        $('results').textContent = '';
+        $('results').appendChild(el('p', 'hint', 'The search didn\'t work. If it keeps failing, open Settings and update the YouTube downloader.'));
+      }
+    });
+  });
+
+  $('linkForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const url = $('linkBox').value.trim();
+    if (!url) return;
+    const btn = e.submitter || $('linkForm').querySelector('button');
+    guard(async () => {
+      log('Reading the link…');
+      const list = await H.resolve(url);
+      if (!list.length) throw new Error('No songs found at that link');
+      addTracks(list);
+      $('linkBox').value = '';
+    }, btn);
+  });
+
+  // ---------- my files ----------
+  $('btnAddFiles').addEventListener('click', (e) => guard(async () => addTracks(await H.pickFiles()), e.currentTarget));
+  $('btnAddFolder').addEventListener('click', (e) => guard(async () => {
+    log('Reading the folder…');
+    addTracks(await H.pickFolder());
+  }, e.currentTarget));
+
+  const dz = $('dropZone');
+  ['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, () => dz.classList.remove('over')));
+  dz.addEventListener('drop', (e) => {
+    e.preventDefault();
+    if (!H.fromDropped) return;
+    guard(async () => addTracks(await H.fromDropped(e.dataTransfer.files)));
+  });
+  document.addEventListener('dragover', (e) => e.preventDefault());
+  document.addEventListener('drop', (e) => e.preventDefault());
+
+  // ---------- tracklist ----------
+  let dragFrom = -1;
+
+  function renderTracks() {
+    const ol = $('tracklist');
+    ol.textContent = '';
+    let total = 0;
+    state.tracks.forEach((t, i) => {
+      total += t.duration || 0;
+      const li = el('li', 'track');
+      li.draggable = isDesktop;
+      li.dataset.index = i;
+      const st = state.status[t.id] || (t.source === 'device' ? { cls: 'warn', text: 'on phone' } : null);
+      const badgeText = { youtube: 'YT', local: 'FILE', device: 'PHONE' }[t.source];
+      const info = el('div', 'info');
+      info.append(el('div', 'title', t.title || t.filename || '(no title)'), el('div', 'sub', N.cleanArtist(t.artist) || t.filename || ''));
+      const rm = el('button', 'remove', '✕');
+      rm.title = 'Remove from the mixtape';
+      rm.addEventListener('click', () => {
+        state.tracks.splice(i, 1);
+        renderTracks();
+        saveDraft();
+      });
+      const stEl = el('span', 'state ' + (st ? st.cls : ''), st ? st.text : '');
+      if (t.source === 'device' && isDesktop) {
+        stEl.title = 'Click to pick this song\'s file yourself';
+        stEl.classList.add('pick');
+        stEl.addEventListener('click', () => guard(async () => {
+          const f = await H.pickOneFile();
+          if (f) {
+            state.tracks[i] = { ...f, id: t.id };
+            renderTracks();
+            saveDraft();
+          }
+        }));
+      }
+      // Phones can't drag rows, so they get up and down buttons instead of the grip.
+      let handle = el('span', 'grip', '⋮⋮');
+      if (!isDesktop) {
+        handle = el('span', 'mover');
+        const move = (d) => {
+          const j = i + d;
+          if (j < 0 || j >= state.tracks.length) return;
+          [state.tracks[i], state.tracks[j]] = [state.tracks[j], state.tracks[i]];
+          renderTracks();
+          saveDraft();
+        };
+        const up = el('button', '', '▲');
+        const down = el('button', '', '▼');
+        up.title = 'Move up';
+        down.title = 'Move down';
+        up.disabled = i === 0;
+        down.disabled = i === state.tracks.length - 1;
+        up.addEventListener('click', () => move(-1));
+        down.addEventListener('click', () => move(1));
+        handle.append(up, down);
+      }
+      li.append(handle, el('span', 'num', String(i + 1).padStart(2, '0')), el('span', 'badge ' + t.source, badgeText),
+        info, el('span', 'dur', t.duration ? N.fmtTime(t.duration) : ''), stEl, rm);
+
+      li.addEventListener('dragstart', (e) => {
+        dragFrom = i;
+        li.classList.add('dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', String(i));
+      });
+      li.addEventListener('dragend', () => li.classList.remove('dragging'));
+      li.addEventListener('dragover', (e) => {
+        if (dragFrom < 0) return;
+        e.preventDefault();
+        const below = e.offsetY > li.clientHeight / 2;
+        li.classList.toggle('drop-below', below);
+        li.classList.toggle('drop-above', !below);
+      });
+      li.addEventListener('dragleave', () => li.classList.remove('drop-above', 'drop-below'));
+      li.addEventListener('drop', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (dragFrom < 0) return;
+        let to = i + (li.classList.contains('drop-below') ? 1 : 0);
+        const [moved] = state.tracks.splice(dragFrom, 1);
+        if (dragFrom < to) to--;
+        state.tracks.splice(to, 0, moved);
+        dragFrom = -1;
+        renderTracks();
+        saveDraft();
+      });
+      ol.appendChild(li);
+    });
+    $('emptyTape').classList.toggle('hidden', state.tracks.length > 0);
+    $('tapeStats').textContent = `${state.tracks.length} song${state.tracks.length === 1 ? '' : 's'} · ${N.fmtTime(total)}`;
+    $('btnMatch').classList.toggle('hidden', !isDesktop || !state.tracks.some((t) => t.source === 'device'));
+  }
+
+  $('btnClear').addEventListener('click', () => {
+    if (!state.tracks.length || !confirm('Remove every song from the tracklist?')) return;
+    state.tracks = [];
+    state.status = {};
+    renderTracks();
+    saveDraft();
+  });
+
+  $('mixName').addEventListener('input', () => {
+    state.name = $('mixName').value.trim();
+    saveDraft();
+  });
+
+  // ---------- sessions ----------
+  $('btnNew').addEventListener('click', () => {
+    if (state.tracks.length && !confirm('Start a new, empty mixtape? Save this one first if you want to keep it.')) return;
+    setSession(S.create('', []), true);
+    saveDraft();
+  });
+  $('btnSave').addEventListener('click', (e) => guard(async () => {
+    if (!state.tracks.length) throw new Error('Add some songs first');
+    const where = await H.saveSession(session());
+    if (where) log(`Session saved: ${where}`, 'good');
+  }, e.currentTarget));
+  $('btnOpen').addEventListener('click', (e) => guard(async () => {
+    const s = await H.openSession();
+    if (s) {
+      setSession(s);
+      saveDraft();
+      if (s.tracks.some((t) => t.source === 'device') && isDesktop) log('This session has songs from the phone. Press "Find phone songs" to find them on this computer.');
+    }
+  }, e.currentTarget));
+
+  // ---------- phone songs ----------
+  $('btnMatch').addEventListener('click', (e) => guard(async () => {
+    if (!(state.settings.musicDirs || []).length) throw new Error('Add your music folders in Settings first');
+    log('Looking for the phone\'s songs in your music folders…');
+    const res = await H.matchDevice(state.tracks);
+    let found = 0;
+    state.tracks = state.tracks.map((t) => {
+      const f = res.found[t.id];
+      if (!f) return t;
+      found++;
+      state.status[t.id] = { cls: 'ok', text: 'found' };
+      return { ...f, id: t.id };
+    });
+    for (const id of res.missing) state.status[id] = { cls: 'bad', text: 'not found' };
+    renderTracks();
+    saveDraft();
+    log(`Found ${found} of ${found + res.missing.length} phone songs.${res.missing.length ? ' Click "not found" on a song to pick its file yourself, or remove it.' : ''}`, res.missing.length ? '' : 'good');
+  }, e.currentTarget));
+
+  // ---------- build ----------
+  function setBuilding(on) {
+    state.building = on;
+    $('btnBuild').disabled = on;
+    $('btnStop').classList.toggle('hidden', !on);
+  }
+
+  if (isDesktop) {
+    H.onBuildEvent((ev) => {
+      const t = state.tracks[ev.index];
+      if (!t) return;
+      if (ev.type === 'progress') state.status[t.id] = { cls: 'busy', text: `${Math.round(ev.pct)}%` };
+      else if (ev.type === 'track') {
+        const map = { working: ['busy', '…'], kept: ['ok', 'ready'], downloaded: ['ok', 'downloaded'], copied: ['ok', 'copied'], converted: ['ok', 'converted'], failed: ['bad', 'failed'] };
+        const [cls, text] = map[ev.state] || ['', ev.state];
+        state.status[t.id] = { cls, text };
+        if (ev.state === 'failed') log(`${ev.label}: ${ev.error}`, 'err');
+      }
+      const row = $('tracklist').children[ev.index];
+      const stEl = row && row.querySelector('.state');
+      if (stEl) {
+        stEl.className = 'state ' + state.status[t.id].cls;
+        stEl.textContent = state.status[t.id].text;
+      }
+    });
+  }
+
+  $('btnBuild').addEventListener('click', () => guard(async () => {
+    if (!state.tracks.length) throw new Error('Add some songs first');
+    if (!state.settings.outputDir) {
+      const d = await H.pickDir('Where should mixtape folders go?');
+      if (!d) return;
+      state.settings = await H.setSettings({ outputDir: d });
+      showOutDir();
+    }
+    setBuilding(true);
+    log(`Building "${state.name || 'Untitled mixtape'}"…`);
+    try {
+      const res = await H.build(session());
+      state.lastBuild = res;
+      $('btnShowFolder').classList.remove('hidden');
+      $('btnOpenLmm').classList.remove('hidden');
+      if (res.failed.length) log(`Done with problems: ${res.done} songs ready, ${res.failed.length} failed. Press Build again to retry the failed ones.`, 'err');
+      else log(`Done: ${res.done} songs and the playlist are in ${res.dir}`, 'good');
+    } finally {
+      setBuilding(false);
+    }
+  }));
+  $('btnStop').addEventListener('click', () => guard(() => H.stopBuild()));
+  $('btnShowFolder').addEventListener('click', () => state.lastBuild && guard(() => H.openFolder(state.lastBuild.dir)));
+  $('btnOpenLmm').addEventListener('click', (e) => guard(async () => {
+    if (!state.lastBuild) return;
+    await H.openInLmm(state.lastBuild.playlistFile);
+    log('Opening Lazy Mixtape Maker with the playlist. It keeps the playlist\'s order.', 'good');
+  }, e.currentTarget));
+
+  // ---------- settings ----------
+  function showOutDir() {
+    $('outDir').textContent = state.settings.outputDir || '(not set)';
+    $('outDir').title = state.settings.outputDir || '';
+  }
+
+  function renderDirs() {
+    const ul = $('setMusicDirs');
+    ul.textContent = '';
+    for (const d of state.settings.musicDirs || []) {
+      const li = el('li');
+      const rm = el('button', 'small ghost', 'Remove');
+      rm.type = 'button';
+      rm.addEventListener('click', async () => {
+        state.settings = await H.setSettings({ musicDirs: state.settings.musicDirs.filter((x) => x !== d) });
+        renderDirs();
+      });
+      li.append(el('span', '', d), rm);
+      ul.appendChild(li);
+    }
+    if (!(state.settings.musicDirs || []).length) ul.appendChild(el('li', 'hint', 'None yet'));
+  }
+
+  async function openSettings() {
+    const s = state.settings;
+    $('setOutDir').value = s.outputDir || '';
+    $('setNumbered').checked = s.numbered !== false;
+    $('setBitrate').value = String(s.bitrate || 320);
+    $('setUpdates').checked = s.checkUpdates !== false;
+    if (isDesktop) {
+      $('setLmm').value = s.lmmPath || (await guard(() => H.findLmm())) || '';
+      renderDirs();
+      $('toolStatus').textContent = 'checking…';
+      guard(async () => {
+        const st = await H.toolsStatus();
+        $('toolStatus').textContent = st.ytdlp ? `yt-dlp ${st.ytdlpVersion || '(not responding)'}${st.ffmpeg ? '' : ' · ffmpeg missing'}${st.deno ? '' : ' · Deno missing'}` : 'yt-dlp missing: press Update';
+      });
+    }
+    $('settingsDlg').showModal();
+  }
+
+  $('btnSettings').addEventListener('click', openSettings);
+  $('btnOutDir').addEventListener('click', () => guard(async () => {
+    const d = await H.pickDir('Where should mixtape folders go?');
+    if (d) {
+      state.settings = await H.setSettings({ outputDir: d });
+      showOutDir();
+    }
+  }));
+  $('setOutDirBtn').addEventListener('click', () => guard(async () => {
+    const d = await H.pickDir('Where should mixtape folders go?');
+    if (d) {
+      state.settings = await H.setSettings({ outputDir: d });
+      $('setOutDir').value = d;
+      showOutDir();
+    }
+  }));
+  $('setLmmBtn').addEventListener('click', () => guard(async () => {
+    const p = await H.pickLmm();
+    if (p) {
+      state.settings = await H.setSettings({ lmmPath: p });
+      $('setLmm').value = p;
+    }
+  }));
+  $('addMusicDir').addEventListener('click', () => guard(async () => {
+    const d = await H.pickDir('Add a music folder');
+    if (d && !(state.settings.musicDirs || []).includes(d)) {
+      state.settings = await H.setSettings({ musicDirs: [...(state.settings.musicDirs || []), d] });
+      renderDirs();
+    }
+  }));
+  $('setNumbered').addEventListener('change', async (e) => { state.settings = await H.setSettings({ numbered: e.target.checked }); });
+  $('setBitrate').addEventListener('change', async (e) => { state.settings = await H.setSettings({ bitrate: Number(e.target.value) }); });
+  $('setUpdates').addEventListener('change', async (e) => { state.settings = await H.setSettings({ checkUpdates: e.target.checked }); });
+  $('updYtdlp').addEventListener('click', (e) => guard(async () => {
+    $('toolStatus').textContent = 'downloading the newest yt-dlp…';
+    const v = await H.updateYtdlp();
+    $('toolStatus').textContent = `yt-dlp ${v}`;
+    log(`YouTube downloader updated to ${v}.`, 'good');
+  }, e.currentTarget));
+
+  // ---------- about + updates ----------
+  $('btnAbout').addEventListener('click', async () => {
+    const info = await guard(() => H.info());
+    $('aboutVersion').textContent = info ? `v${info.version}` : '';
+    $('aboutDlg').showModal();
+  });
+  $('btnDonate').addEventListener('click', () => H.openUrl(DONATE_URL));
+  $('btnGithub').addEventListener('click', () => H.openUrl(GITHUB_URL));
+
+  async function checkUpdates() {
+    if (state.settings.checkUpdates === false || !H.checkUpdates) return;
+    const u = await guard(() => H.checkUpdates());
+    if (!u || !u.newer) return;
+    const b = $('updateBanner');
+    b.textContent = '';
+    const go = el('button', 'small neon-pink', 'Get it');
+    go.addEventListener('click', () => H.openUrl(u.url));
+    const no = el('button', 'small ghost', 'Later');
+    no.addEventListener('click', () => b.classList.add('hidden'));
+    b.append(el('span', '', `Version ${u.latest} of the playlist helper is out.`), go, no);
+    b.classList.remove('hidden');
+  }
+
+  // ---------- tabs + start ----------
+  document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
+    $('page-yt').classList.toggle('hidden', tab.dataset.tab !== 'yt');
+    $('page-files').classList.toggle('hidden', tab.dataset.tab !== 'files');
+  }));
+
+  async function start() {
+    if (!isDesktop) {
+      // The phone plans; the desktop builds.
+      document.querySelectorAll('.desktop-only').forEach((x) => x.classList.add('hidden'));
+      for (const id of ['btnBuild', 'btnStop', 'btnShowFolder', 'btnOpenLmm', 'btnMatch', 'btnAddFolder']) $(id).classList.add('hidden');
+      document.querySelector('.outdir').classList.add('hidden');
+      $('dropZone').classList.add('hidden');
+      $('tabFiles').textContent = 'Phone songs';
+      $('btnAddFiles').textContent = 'Add songs from this phone';
+      $('filesHint').textContent = 'Phone songs are saved by artist and title. The desktop app finds the same songs in your music folders.';
+      $('btnSave').textContent = 'Send to desktop';
+      log('Build your tracklist here, then press "Send to desktop" and open the session in the desktop app.');
+    }
+    state.settings = (await guard(() => H.getSettings())) || {};
+    showOutDir();
+    loadDraft();
+    renderTracks();
+    checkUpdates();
+  }
+
+  start();
+})();

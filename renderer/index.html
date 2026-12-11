@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'; connect-src 'self' https:">
+  <title>Lazy Mixtape Maker Playlist Helper</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="grid-floor" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="logo">
+      <span class="logo-main">LAZY MIXTAPE MAKER</span>
+      <span class="logo-sub">// PLAYLIST HELPER</span>
+    </div>
+    <label class="mixname">
+      <span>Mixtape name</span>
+      <input id="mixName" type="text" maxlength="80" placeholder="Untitled mixtape">
+    </label>
+    <nav class="top-actions">
+      <button id="btnNew" class="ghost" title="Start an empty mixtape">New</button>
+      <button id="btnOpen" class="ghost" title="Open a session saved here or on the phone">Open session</button>
+      <button id="btnSave" class="ghost" title="Save the song list to finish later or on the other device">Save session</button>
+      <button id="btnSettings" class="ghost icon" title="Settings">⚙</button>
+      <button id="btnAbout" class="ghost icon" title="About">ⓘ</button>
+    </nav>
+  </header>
+
+  <div id="updateBanner" class="banner hidden"></div>
+
+  <main class="panes">
+    <section class="pane find">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="yt" role="tab">YouTube Music</button>
+        <button class="tab" data-tab="files" role="tab" id="tabFiles">My files</button>
+      </div>
+
+      <div class="tabpage" id="page-yt">
+        <form id="searchForm" class="row">
+          <input id="searchBox" type="search" placeholder="Search songs, artists or albums" autocomplete="off">
+          <button type="submit" class="neon">Search</button>
+        </form>
+        <form id="linkForm" class="row">
+          <input id="linkBox" type="url" placeholder="…or paste a song, album or playlist link" autocomplete="off">
+          <button type="submit">Add link</button>
+        </form>
+        <div id="results" class="results"><p class="hint">Search YouTube Music, then press + to add a song to the mixtape.</p></div>
+      </div>
+
+      <div class="tabpage hidden" id="page-files">
+        <div class="row wrap">
+          <button id="btnAddFiles" class="neon">Add songs</button>
+          <button id="btnAddFolder">Add a folder</button>
+        </div>
+        <div id="dropZone" class="dropzone">Drop songs or folders here</div>
+        <p class="hint" id="filesHint">Songs in MP3, WAV, FLAC and M4A are copied as they are. Other types (OGG, OPUS, AAC, WMA…) are turned into MP3.</p>
+      </div>
+    </section>
+
+    <section class="pane tape">
+      <div class="tape-head">
+        <h2>Tracklist</h2>
+        <span id="tapeStats" class="stats">0 songs · 0:00</span>
+        <button id="btnClear" class="ghost small" title="Remove every song">Clear</button>
+      </div>
+      <ol id="tracklist" class="tracklist"></ol>
+      <p id="emptyTape" class="hint center">No songs yet. Drag rows to change the order.</p>
+    </section>
+  </main>
+
+  <footer class="actionbar">
+    <div class="outdir">
+      <span class="label">Mixtape folders go in</span>
+      <span id="outDir" class="path">(not set)</span>
+      <button id="btnOutDir" class="ghost small">Change</button>
+    </div>
+    <div class="actions">
+      <button id="btnMatch" class="hidden" title="Look for the phone's songs in your music folders">Find phone songs</button>
+      <button id="btnBuild" class="big neon">Build mixtape folder</button>
+      <button id="btnStop" class="danger hidden">Stop</button>
+      <button id="btnShowFolder" class="hidden">Show folder</button>
+      <button id="btnOpenLmm" class="hidden neon-pink">Open in Lazy Mixtape Maker</button>
+    </div>
+    <div id="log" class="log" aria-live="polite"></div>
+  </footer>
+
+  <dialog id="settingsDlg">
+    <form method="dialog" class="dlg">
+      <h2>Settings</h2>
+      <label class="field">Mixtape folders go in
+        <span class="row"><input id="setOutDir" type="text" readonly><button type="button" id="setOutDirBtn">Change</button></span>
+      </label>
+      <label class="field desktop-only">Lazy Mixtape Maker
+        <span class="row"><input id="setLmm" type="text" readonly placeholder="Not found yet"><button type="button" id="setLmmBtn">Find it</button></span>
+      </label>
+      <div class="field desktop-only">Music folders (where songs picked on the phone are looked for)
+        <ul id="setMusicDirs" class="dirlist"></ul>
+        <button type="button" id="addMusicDir" class="small">Add folder</button>
+      </div>
+      <label class="check"><input id="setNumbered" type="checkbox"> Number the files (01 - Artist - Title.mp3)</label>
+      <label class="field">MP3 quality for YouTube songs
+        <select id="setBitrate"><option value="320">320 kbps (best)</option><option value="256">256 kbps</option><option value="192">192 kbps</option></select>
+      </label>
+      <label class="check"><input id="setUpdates" type="checkbox"> Check for new versions of this app</label>
+      <div class="field desktop-only">YouTube downloader
+        <span class="row"><span id="toolStatus" class="path">checking…</span><button type="button" id="updYtdlp">Update YouTube downloader</button></span>
+      </div>
+      <menu><button value="close" class="neon">Done</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="aboutDlg">
+    <form method="dialog" class="dlg about">
+      <h2 class="logo-main">LAZY MIXTAPE MAKER</h2>
+      <p class="logo-sub">// PLAYLIST HELPER <span id="aboutVersion"></span></p>
+      <p>A companion app for Lazy Mixtape Maker: gather songs from YouTube Music or your own files into one folder, in order, ready to mix.</p>
+      <p class="credit">Coded by Claude &amp; Emmanuel Hoachlander</p>
+      <h3>Open-source code used</h3>
+      <ul class="credits">
+        <li>Electron (MIT)</li>
+        <li>yt-dlp (Unlicense): downloads from YouTube</li>
+        <li>Deno (MIT): JavaScript engine yt-dlp uses for YouTube</li>
+        <li>FFmpeg (GPL/LGPL) via ffmpeg-static: MP3 conversion and cover art</li>
+        <li>music-metadata (MIT): reads song tags</li>
+        <li>Capacitor (MIT): the Android app</li>
+      </ul>
+      <menu>
+        <button type="button" id="btnDonate" class="neon-pink">♥ Donate with PayPal</button>
+        <button type="button" id="btnGithub">GitHub</button>
+        <button value="close" class="neon">Close</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <script src="../shared/names.js"></script>
+  <script src="../shared/session.js"></script>
+  <script src="../shared/ytmusic.js"></script>
+  <script src="platform-android.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

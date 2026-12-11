@@ -1,0 +1,86 @@
+{
+  "name": "lmm-playlist-helper",
+  "productName": "Lazy Mixtape Maker Playlist Helper",
+  "version": "0.1.0",
+  "description": "Companion app for Lazy Mixtape Maker: gathers songs from YouTube Music or your own files into one folder with an ordered playlist.",
+  "main": "main/main.js",
+  "author": "Emmanuel Hoachlander",
+  "license": "GPL-3.0-or-later",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"test/**/*.test.js\"",
+    "fetch-bin": "node scripts/fetch-bin.js",
+    "dist": "electron-builder --publish never",
+    "dist:win": "node scripts/fetch-bin.js && electron-builder --win --publish never",
+    "android:sync": "node scripts/android-www.js && cd android-app && npx cap sync android"
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.3.0",
+    "music-metadata": "^11.16.1"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "app.lazymixtapemaker.playlisthelper",
+    "productName": "Lazy Mixtape Maker Playlist Helper",
+    "artifactName": "LMM-Playlist-Helper-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main/**",
+      "renderer/**",
+      "shared/**",
+      "build/icon.png",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**"
+    ],
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "bin",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "zip"
+        }
+      ],
+      "icon": "build/icon.png",
+      "identity": null,
+      "category": "public.app-category.music"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "tar.gz"
+      ],
+      "icon": "build/icon.png",
+      "category": "Audio"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/section9agent/Lazy-Mixtape-Maker-Playlist-Helper.git"
+  }
+}

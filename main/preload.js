@@ -1,0 +1,44 @@
+// The only doorway between the window and the rest of the computer. The Android app provides the same
+// `window.helper` calls (renderer/platform-android.js), so the screens are shared.
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+const call = async (ch, ...args) => {
+  const r = await ipcRenderer.invoke(ch, ...args);
+  if (!r.ok) throw new Error(r.error);
+  return r.value;
+};
+
+const on = (ch, fn) => {
+  const h = (_e, data) => fn(data);
+  ipcRenderer.on(ch, h);
+  return () => ipcRenderer.removeListener(ch, h);
+};
+
+contextBridge.exposeInMainWorld('helper', {
+  platform: 'desktop',
+  info: () => call('app:info'),
+  getSettings: () => call('settings:get'),
+  setSettings: (s) => call('settings:set', s),
+  toolsStatus: () => call('tools:status'),
+  updateYtdlp: () => call('tools:updateYtdlp'),
+  search: (q) => call('yt:search', q),
+  resolve: (url) => call('yt:resolve', url),
+  pickFiles: () => call('local:pickFiles'),
+  pickFolder: () => call('local:pickFolder'),
+  pickOneFile: () => call('local:pickOneFile'),
+  fromDropped: (files) => call('local:fromPaths', Array.from(files).map((f) => webUtils.getPathForFile(f))),
+  matchDevice: (tracks) => call('local:matchDevice', tracks),
+  pickDir: (title) => call('dialog:pickDir', title),
+  pickLmm: () => call('dialog:pickLmm'),
+  saveSession: (s) => call('session:save', s),
+  openSession: () => call('session:open'),
+  build: (s) => call('build:start', s),
+  stopBuild: () => call('build:stop'),
+  openFolder: (d) => call('shell:openFolder', d),
+  findLmm: () => call('lmm:find'),
+  openInLmm: (playlist) => call('lmm:open', playlist),
+  checkUpdates: () => call('updates:check'),
+  openUrl: (u) => call('shell:openUrl', u),
+  onBuildEvent: (fn) => on('build:event', fn),
+  onMatchProgress: (fn) => on('match:progress', fn),
+});

@@ -1,0 +1,172 @@
+// Builds the mixtape folder Lazy Mixtape Maker opens:
+//
+//   My Mix/
+//     01 - Artist - Title.mp3     every song, numbered in mixtape order
+//     My Mix.m3u8                 the order, as plain file names (portable)
+//     My Mix.lmmhelper            this helper's session, to change the song list later
+//
+// Songs already in the folder from an earlier run are kept, so a stopped or failed build can just be run again.
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const names = require('../shared/names');
+const Session = require('../shared/session');
+
+function convertToMp3(ffmpeg, src, dest, bitrate = 320, signal) {
+  return new Promise((resolve, reject) => {
+    if (!ffmpeg) return reject(new Error('ffmpeg is missing, so this file type cannot be converted'));
+    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', src, '-map', '0:a:0',
+      '-c:a', 'libmp3lame', '-b:a', `${bitrate}k`, '-map_metadata', '0', '-id3v2_version', '3', dest];
+    const p = spawn(ffmpeg, args, { windowsHide: true });
+    let err = '';
+    p.stderr.on('data', (d) => { err += d; });
+    if (signal) signal.addEventListener('abort', () => p.kill(), { once: true });
+    p.on('error', reject);
+    p.on('close', (code) => (code === 0 ? resolve(dest) : reject(new Error(err.trim().split('\n').pop() || `ffmpeg stopped (code ${code})`))));
+  });
+}
+
+function moveFile(src, dest) {
+  try {
+    fs.renameSync(src, dest);
+  } catch (e) {
+    if (e.code !== 'EXDEV') throw e;
+    fs.copyFileSync(src, dest);
+    fs.unlinkSync(src);
+  }
+}
+
+function sameSong(a, b) {
+  return a && b && a.source === b.source && (a.url || a.path || a.id) === (b.url || b.path || b.id);
+}
+
+// The file name of every song, in mixtape order (numbered, no two the same).
+function planFiles(tracks, settings) {
+  const used = new Set();
+  return tracks.map((t, i) => {
+    let ext = '.mp3';
+    if (t.source !== 'youtube') {
+      const srcExt = names.extOf(t.path || t.filename);
+      if (names.lmmReads(srcExt)) ext = srcExt;
+    }
+    let file = names.trackFileName(t, i, tracks.length, ext, settings.numbered !== false);
+    let n = 2;
+    while (used.has(file.toLowerCase())) {
+      file = file.replace(/( \(\d+\))?(\.[^.]+)$/, ` (${n++})$2`);
+    }
+    used.add(file.toLowerCase());
+    return file;
+  });
+}
+
+async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, signal }) {
+  const settings = { ...Session.DEFAULT_SETTINGS, ...(session.settings || {}) };
+  const tracks = session.tracks;
+  if (!tracks.length) throw new Error('The mixtape has no songs yet');
+  const unresolved = tracks.filter((t) => t.source === 'device');
+  if (unresolved.length) {
+    throw new Error(`${unresolved.length} phone song(s) haven't been found on this computer yet. Use "Find phone songs" first, or remove them.`);
+  }
+  const folderName = names.safeName(session.name, 80);
+  const dir = path.join(parentDir, folderName);
+  const work = path.join(dir, '.downloading');
+  fs.mkdirSync(dir, { recursive: true });
+
+  const sessionFile = path.join(dir, folderName + Session.EXT);
+  let previous = null;
+  try {
+    previous = Session.parse(fs.readFileSync(sessionFile, 'utf8'));
+  } catch (e) {
+    previous = null;
+  }
+
+  const files = planFiles(tracks, settings);
+  const keyOf = (t) => `${t.source}|${t.url || t.path || t.id}`;
+
+  // Songs from an earlier build that now sit at a different number are moved aside first and put back under
+  // their new name, so reordering never downloads a song again (and two songs can safely swap places).
+  const staged = new Map();
+  if (previous) {
+    fs.mkdirSync(work, { recursive: true });
+    for (const p of previous.tracks) {
+      if (!p.file || !fs.existsSync(path.join(dir, p.file))) continue;
+      const i = tracks.findIndex((t) => sameSong(t, p));
+      if (i < 0 || files[i] === p.file || staged.has(keyOf(p))) continue;
+      const tmp = path.join(work, `reuse-${staged.size}${names.extOf(p.file)}`);
+      moveFile(path.join(dir, p.file), tmp);
+      staged.set(keyOf(p), tmp);
+    }
+  }
+
+  const done = [];
+  const failed = [];
+
+  for (let i = 0; i < tracks.length; i++) {
+    if (signal && signal.aborted) throw new Error('Stopped');
+    const t = tracks[i];
+    const dest = path.join(dir, files[i]);
+    const label = names.displayName(t);
+    onEvent({ type: 'track', index: i, total: tracks.length, label, state: 'working' });
+    try {
+      const prevT = previous && previous.tracks.find((p) => sameSong(p, t) && p.file === files[i]);
+      if (staged.has(keyOf(t))) {
+        moveFile(staged.get(keyOf(t)), dest);
+        staged.delete(keyOf(t));
+        onEvent({ type: 'track', index: i, label, state: 'kept' });
+      } else if (fs.existsSync(dest) && fs.statSync(dest).size > 0 && (prevT || t.source !== 'youtube')) {
+        onEvent({ type: 'track', index: i, label, state: 'kept' });
+      } else if (t.source === 'youtube') {
+        const got = await ytdlp.download(t.url, work, {
+          bitrate: settings.bitrate,
+          signal,
+          onProgress: (pct) => onEvent({ type: 'progress', index: i, pct }),
+        });
+        moveFile(got, dest);
+        onEvent({ type: 'track', index: i, label, state: 'downloaded' });
+      } else {
+        if (!fs.existsSync(t.path)) throw new Error(`The file is gone: ${t.path}`);
+        if (names.lmmReads(t.path)) fs.copyFileSync(t.path, dest);
+        else await convertToMp3(ffmpeg, t.path, dest, settings.bitrate, signal);
+        onEvent({ type: 'track', index: i, label, state: names.lmmReads(t.path) ? 'copied' : 'converted' });
+      }
+      done.push({ ...t, file: files[i] });
+    } catch (e) {
+      if (signal && signal.aborted) throw new Error('Stopped');
+      failed.push({ index: i, label, error: e.message });
+      onEvent({ type: 'track', index: i, label, state: 'failed', error: e.message });
+    }
+  }
+
+  // Files from an earlier build that no longer belong to the mixtape (removed songs) would confuse anyone
+  // opening the folder, so they move into a "removed" folder instead of being deleted.
+  const removed = path.join(dir, 'removed');
+  const keep = new Set(files.map((f) => f.toLowerCase()));
+  const toRemove = [];
+  if (previous) {
+    for (const p of previous.tracks) {
+      const f = p.file && path.join(dir, p.file);
+      if (f && !keep.has(p.file.toLowerCase()) && fs.existsSync(f)) toRemove.push([f, p.file]);
+    }
+  }
+  let n = 0;
+  for (const tmp of staged.values()) toRemove.push([tmp, `unused-${++n}${names.extOf(tmp)}`]);
+  for (const [src, name] of toRemove) {
+    fs.mkdirSync(removed, { recursive: true });
+    moveFile(src, path.join(removed, name));
+  }
+
+  const playlistFile = path.join(dir, folderName + '.m3u8');
+  fs.writeFileSync(playlistFile, names.m3u8(session.name, done), 'utf8');
+  const out = Session.create(session.name, tracks, settings, session.app);
+  out.created = session.created || out.created;
+  out.tracks = out.tracks.map((t, i) => ({ ...t, file: done.find((d) => d.id === t.id) ? files[i] : '' }));
+  fs.writeFileSync(sessionFile, JSON.stringify({ ...out, saved: new Date().toISOString() }, null, 2), 'utf8');
+  try {
+    fs.rmSync(work, { recursive: true, force: true });
+  } catch (e) {
+    // leftovers in .downloading are harmless
+  }
+  return { dir, playlistFile, sessionFile, done: done.length, failed };
+}
+
+module.exports = { build, planFiles, convertToMp3 };
