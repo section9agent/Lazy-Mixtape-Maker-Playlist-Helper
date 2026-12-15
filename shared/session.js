@@ -7,7 +7,7 @@
   else root.HelperSession = api;
 })(typeof self !== 'undefined' ? self : this, function () {
   const FORMAT = 'lmm-playlist-helper-session';
-  const VERSION = 1;
+  const VERSION = 2;    // 2 added edits to a Lazy Mixtape Maker project (`project` and "lmm" songs)
   const EXT = '.lmmhelper';
 
   // Where a song comes from:
@@ -15,7 +15,8 @@
   //   local   - a file on the desktop computer; `path` points to it
   //   device  - a song on the phone. The phone's path means nothing on the PC, so the desktop app looks for
   //             the same song (by artist, title and length) in your music folders.
-  const SOURCES = ['youtube', 'local', 'device'];
+  //   lmm     - a track already in the Lazy Mixtape Maker project being edited (`project`); `uid` is its track id
+  const SOURCES = ['youtube', 'local', 'device', 'lmm'];
 
   const DEFAULT_SETTINGS = { audioFormat: 'mp3', bitrate: 320, numbered: true };
 
@@ -55,6 +56,11 @@
         if (/^[\w-]{11}$/.test(out.videoId)) out.url = `https://music.youtube.com/watch?v=${out.videoId}`;
         else throw new Error(`"${out.title || 'A song'}" has no YouTube link`);
       }
+    } else if (source === 'lmm') {
+      out.uid = str(t.uid);
+      out.songId = str(t.songId);
+      out.filename = str(t.filename);
+      if (!out.uid) throw new Error(`"${out.title || 'A song'}" has no track id from the project`);
     } else if (source === 'local') {
       out.path = str(t.path);
       out.filename = str(t.filename) || out.path.split(/[\\/]/).pop();
@@ -66,20 +72,40 @@
     return out;
   }
 
-  function create(name, tracks = [], settings = {}, app = {}) {
+  // The Lazy Mixtape Maker project a session edits: its file (a full path on the desktop, just the name on a
+  // phone), its name, and the track uids it had when it was opened (to spot tracks added to it since).
+  function cleanProject(p) {
+    if (!p || typeof p !== 'object' || !p.file) return null;
     return {
+      file: str(p.file),
+      name: str(p.name),
+      uids: Array.isArray(p.uids) ? p.uids.map(str) : [],
+      hash: str(p.hash),
+    };
+  }
+
+  function create(name, tracks = [], settings = {}, app = {}, project = null) {
+    const s = {
       format: FORMAT,
-      version: VERSION,
+      version: 1,
       name: str(name) || 'Untitled mixtape',
       created: new Date().toISOString(),
       app: { name: 'Lazy Mixtape Maker Playlist Helper', ...app },
       settings: { ...DEFAULT_SETTINGS, ...settings },
       tracks: tracks.map(cleanTrack),
     };
+    const p = cleanProject(project);
+    if (p) {
+      s.version = VERSION;   // older helpers can't do project edits, so they say "update the app"
+      s.project = p;
+    } else if (s.tracks.some((t) => t.source === 'lmm')) {
+      throw new Error('Songs from a Lazy Mixtape Maker project need the project they came from');
+    }
+    return s;
   }
 
   function serialize(session) {
-    const s = create(session.name, session.tracks, session.settings, session.app);
+    const s = create(session.name, session.tracks, session.settings, session.app, session.project);
     s.created = session.created || s.created;
     s.saved = new Date().toISOString();
     return JSON.stringify(s, null, 2);
@@ -94,11 +120,11 @@
     }
     if (!doc || doc.format !== FORMAT) throw new Error("This isn't a playlist helper session");
     if ((doc.version || 0) > VERSION) throw new Error('This session was saved by a newer version of the helper. Update the app to open it.');
-    const s = create(doc.name, Array.isArray(doc.tracks) ? doc.tracks : [], doc.settings || {}, doc.app || {});
+    const s = create(doc.name, Array.isArray(doc.tracks) ? doc.tracks : [], doc.settings || {}, doc.app || {}, doc.project);
     s.created = doc.created || s.created;
     if (doc.saved) s.saved = doc.saved;
     return s;
   }
 
-  return { FORMAT, VERSION, EXT, SOURCES, DEFAULT_SETTINGS, newId, cleanTrack, create, serialize, parse };
+  return { FORMAT, VERSION, EXT, SOURCES, DEFAULT_SETTINGS, newId, cleanTrack, cleanProject, create, serialize, parse };
 });

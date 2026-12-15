@@ -18,6 +18,7 @@
     settings: {},
     lastBuild: null,     // { dir, playlistFile }
     building: false,
+    project: null,       // the Lazy Mixtape Maker project being edited: { file, name, hash, uids }
   };
 
   // ---------- small helpers ----------
@@ -48,7 +49,7 @@
   }
 
   function session() {
-    return { name: state.name || 'Untitled mixtape', created: state.created, tracks: state.tracks, settings: {} };
+    return { name: state.name || 'Untitled mixtape', created: state.created, tracks: state.tracks, settings: {}, project: state.project };
   }
 
   function saveDraft() {
@@ -62,25 +63,177 @@
   function loadDraft() {
     try {
       const txt = localStorage.getItem('lmmh-draft');
-      if (txt) setSession(S.parse(txt), true);
+      if (txt) setSession(S.parse(txt), true).catch(() => setSession(S.create('', []), true));
     } catch (e) {
       // ignore a broken draft
     }
   }
 
-  function setSession(s, quiet) {
+  async function setSession(s, quiet) {
+    if (s.project && isDesktop) return openPlannedEdit(s, quiet);
     state.name = s.name === 'Untitled mixtape' ? '' : s.name;
     state.created = s.created;
     state.tracks = s.tracks.map((t) => ({ ...t }));
     state.status = {};
     state.lastBuild = null;
+    state.project = s.project || null;
     $('mixName').value = state.name;
+    showProjectMode();
     renderTracks();
     if (!quiet) log(`Opened "${s.name}" with ${s.tracks.length} songs.`, 'good');
   }
 
+  // ---------- editing a Lazy Mixtape Maker project ----------
+  function projectTracks(p) {
+    return p.tracks.map((t) => S.cleanTrack({ ...t, id: S.newId() }));
+  }
+
+  function enterProject(p, tracks) {
+    state.project = { file: p.file, name: p.name, hash: p.hash, uids: p.uids || p.tracks.map((t) => t.uid) };
+    state.name = p.name;
+    state.created = new Date().toISOString();
+    state.tracks = tracks || projectTracks(p);
+    state.status = {};
+    state.lastBuild = null;
+    $('mixName').value = state.name;
+    for (const id of ['btnShowFolder', 'btnOpenLmm', 'btnOpenProject']) $(id).classList.add('hidden');
+    showProjectMode();
+    renderTracks();
+    saveDraft();
+  }
+
+  function leaveProject() {
+    state.project = null;
+    state.tracks = [];
+    state.name = '';
+    state.status = {};
+    $('mixName').value = '';
+    $('btnOpenProject').classList.add('hidden');
+    showProjectMode();
+    renderTracks();
+    saveDraft();
+  }
+
+  function showProjectMode() {
+    const p = state.project;
+    $('projectBar').classList.toggle('hidden', !p);
+    $('mixName').readOnly = !!p;
+    $('mixName').title = p ? 'The name of the Lazy Mixtape Maker project (rename it in Lazy Mixtape Maker)' : '';
+    $('btnBuild').textContent = p ? 'Save to project' : 'Build mixtape folder';
+    if (isDesktop) document.querySelector('.outdir').classList.toggle('hidden', !!p);
+    if (p) {
+      const t = $('projectText');
+      t.textContent = '';
+      const b = el('b', '', p.name || p.file);
+      t.append('Editing the Lazy Mixtape Maker project ', b,
+        isDesktop ? '. Add, remove or drag songs, then press "Save to project".' : '. Change the songs, then press "Send to desktop" to save them into the project there.');
+    }
+  }
+
+  // What saving would change, counted from the project's tracks and the list in the window.
+  function projectChanges() {
+    const before = state.project.uids;
+    const keep = state.tracks.filter((t) => t.source === 'lmm').map((t) => t.uid);
+    const kept = new Set(keep);
+    const removed = before.filter((u) => !kept.has(u)).length;
+    const added = state.tracks.length - keep.length;
+    const moved = before.filter((u) => kept.has(u)).join('|') !== keep.join('|');
+    const parts = [];
+    if (added) parts.push(`${added} song${added === 1 ? '' : 's'} added`);
+    if (removed) parts.push(`${removed} song${removed === 1 ? '' : 's'} removed`);
+    if (moved) parts.push('order changed');
+    return { added, removed, moved, text: parts.join(' · ') };
+  }
+
+  // A session saved on the phone (or earlier here) that edits a project: find the project on this computer,
+  // then lay the planned list over what the project holds now.
+  async function openPlannedEdit(s, quiet) {
+    const base = s.project.file.split(/[\\/]/).pop();
+    let p = null;
+    if (/[\\/]/.test(s.project.file)) p = await H.openProject({ file: s.project.file }).catch(() => null);
+    if (!p) {
+      if (quiet) throw new Error('The project file was not found');
+      log(`This session changes the Lazy Mixtape Maker project "${base}". Show the helper where it is on this computer.`);
+      p = await H.openProject({ name: base });
+      if (!p) return;
+    }
+    const now = new Map(p.tracks.map((t) => [t.uid, t]));
+    const planned = new Set(s.project.uids);
+    const tracks = [];
+    let gone = 0;
+    for (const t of s.tracks) {
+      if (t.source !== 'lmm') tracks.push({ ...t });
+      else if (now.has(t.uid)) tracks.push(S.cleanTrack({ ...now.get(t.uid), id: t.id }));
+      else gone++;
+    }
+    const newer = p.tracks.filter((t) => !planned.has(t.uid));
+    for (const t of newer) tracks.push(S.cleanTrack({ ...t, id: S.newId() }));
+    enterProject(p, tracks);
+    if (gone) log(`${gone} song${gone === 1 ? ' is' : 's are'} no longer in the project, so ${gone === 1 ? 'it was' : 'they were'} left out.`, 'err');
+    if (newer.length) log(`${newer.length} song${newer.length === 1 ? ' was' : 's were'} added to the project after this session was made. ${newer.length === 1 ? 'It is' : 'They are'} at the end of the list.`);
+    if (!quiet) log(`Opened the planned changes to "${p.name}". Check the list, then press "Save to project".`, 'good');
+  }
+
+  $('btnProject').addEventListener('click', (e) => guard(async () => {
+    if (state.tracks.length && !confirm('Open a Lazy Mixtape Maker project instead of this list? Save this one first if you want to keep it.')) return;
+    const p = await H.openProject({});
+    if (!p) return;
+    enterProject(p);
+    log(`Opened the project "${p.name}" with ${p.tracks.length} songs.`, 'good');
+  }, e.currentTarget));
+
+  $('btnCloseProject').addEventListener('click', () => {
+    if (projectChanges().text && !confirm('Close the project without saving your changes?')) return;
+    leaveProject();
+  });
+
+  function askToSave(changes) {
+    return new Promise((resolve) => {
+      const d = $('projectDlg');
+      $('projectChanges').textContent = changes.text;
+      const f = state.project.file.split(/[\\/]/).pop().replace(/\.lmm$/i, '');
+      $('projectBackup').textContent = `${f}.backup-<date>.lmm`;
+      d.returnValue = '';
+      d.addEventListener('close', () => resolve(d.returnValue === 'save'), { once: true });
+      d.showModal();
+    });
+  }
+
+  async function saveToProject() {
+    const changes = projectChanges();
+    if (!changes.text) {
+      log('Nothing has changed yet.');
+      return;
+    }
+    if (state.tracks.length < 2) throw new Error('A mix needs at least two songs');
+    if (state.tracks.some((t) => t.source === 'device')) throw new Error('Some phone songs haven\'t been found on this computer yet. Use "Find phone songs" first, or remove them.');
+    if (!(await askToSave(changes))) return;
+    setBuilding(true);
+    log(`Saving to "${state.project.name}": ${changes.text}…`);
+    try {
+      const res = await H.saveProject({ file: state.project.file, hash: state.project.hash, items: state.tracks });
+      if (!res.backup) {
+        log('Nothing has changed yet.');
+        return;
+      }
+      enterProject({ ...res.project, file: state.project.file, hash: res.hash });
+      $('btnOpenProject').classList.remove('hidden');
+      log(`Saved. The project now has ${res.project.tracks.length} songs. The old version is in ${res.backup.split(/[\\/]/).pop()}.`, 'good');
+    } finally {
+      setBuilding(false);
+    }
+  }
+
+  if (isDesktop) {
+    $('btnOpenProject').addEventListener('click', (e) => guard(async () => {
+      await H.openProjectInLmm(state.project.file);
+      log('Opening the project in Lazy Mixtape Maker.', 'good');
+    }, e.currentTarget));
+  }
+
   // ---------- adding songs ----------
   function key(t) {
+    if (t.source === 'lmm') return `lmm|${t.uid}`;
     return `${t.source}|${t.videoId || t.url || t.path || (t.artist + t.title + t.filename)}`;
   }
 
@@ -193,12 +346,12 @@
       const li = el('li', 'track');
       li.draggable = isDesktop;
       li.dataset.index = i;
-      const st = state.status[t.id] || (t.source === 'device' ? { cls: 'warn', text: 'on phone' } : null);
-      const badgeText = { youtube: 'YT', local: 'FILE', device: 'PHONE' }[t.source];
+      const st = state.status[t.id] || (t.source === 'device' ? { cls: 'warn', text: 'on phone' } : state.project && t.source !== 'lmm' ? { cls: 'busy', text: 'new' } : null);
+      const badgeText = { youtube: 'YT', local: 'FILE', device: 'PHONE', lmm: 'MIX' }[t.source];
       const info = el('div', 'info');
       info.append(el('div', 'title', t.title || t.filename || '(no title)'), el('div', 'sub', N.cleanArtist(t.artist) || t.filename || ''));
       const rm = el('button', 'remove', '✕');
-      rm.title = 'Remove from the mixtape';
+      rm.title = t.source === 'lmm' ? 'Take this song out of the mix' : 'Remove from the mixtape';
       rm.addEventListener('click', () => {
         state.tracks.splice(i, 1);
         renderTracks();
@@ -291,6 +444,7 @@
   // ---------- sessions ----------
   $('btnNew').addEventListener('click', () => {
     if (state.tracks.length && !confirm('Start a new, empty mixtape? Save this one first if you want to keep it.')) return;
+    state.project = null;
     setSession(S.create('', []), true);
     saveDraft();
   });
@@ -302,7 +456,7 @@
   $('btnOpen').addEventListener('click', (e) => guard(async () => {
     const s = await H.openSession();
     if (s) {
-      setSession(s);
+      await setSession(s);
       saveDraft();
       if (s.tracks.some((t) => t.source === 'device') && isDesktop) log('This session has songs from the phone. Press "Find phone songs" to find them on this computer.');
     }
@@ -336,11 +490,15 @@
 
   if (isDesktop) {
     H.onBuildEvent((ev) => {
+      if (ev.type === 'stage') {
+        log(ev.text);
+        return;
+      }
       const t = state.tracks[ev.index];
       if (!t) return;
       if (ev.type === 'progress') state.status[t.id] = { cls: 'busy', text: `${Math.round(ev.pct)}%` };
       else if (ev.type === 'track') {
-        const map = { working: ['busy', '…'], kept: ['ok', 'ready'], downloaded: ['ok', 'downloaded'], copied: ['ok', 'copied'], converted: ['ok', 'converted'], failed: ['bad', 'failed'] };
+        const map = { working: ['busy', '…'], kept: ['ok', 'ready'], downloaded: ['ok', 'downloaded'], copied: ['ok', 'copied'], converted: ['ok', 'converted'], analysing: ['busy', 'analysing'], added: ['ok', 'added'], failed: ['bad', 'failed'] };
         const [cls, text] = map[ev.state] || ['', ev.state];
         state.status[t.id] = { cls, text };
         if (ev.state === 'failed') log(`${ev.label}: ${ev.error}`, 'err');
@@ -355,6 +513,7 @@
   }
 
   $('btnBuild').addEventListener('click', () => guard(async () => {
+    if (state.project) return saveToProject();
     if (!state.tracks.length) throw new Error('Add some songs first');
     if (!state.settings.outputDir) {
       const d = await H.pickDir('Where should mixtape folders go?');

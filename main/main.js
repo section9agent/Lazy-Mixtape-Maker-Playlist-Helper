@@ -7,6 +7,8 @@ const { YtDlp } = require('./ytdlp');
 const { Library, readTags, localTrack, listMusic } = require('./library');
 const exporter = require('./exporter');
 const lmm = require('./lmm');
+const projectEdit = require('./projectedit');
+const LP = require('../shared/lmmproject');
 const Session = require('../shared/session');
 const { LOCAL_EXTS } = require('../shared/names');
 const updates = require('./updates');
@@ -212,6 +214,54 @@ app.whenReady().then(() => {
     lmm.openInLmm(p, playlist);
     return p;
   });
+  // ---- editing a project made by Lazy Mixtape Maker ----
+  function needLmm() {
+    const p = lmm.findLmm(loadSettings().lmmPath);
+    if (!p) throw new Error('Lazy Mixtape Maker wasn\'t found. Open Settings and point to it: the helper needs it to analyse new songs and re-plan the mix.');
+    return p;
+  }
+  handle('project:open', async (opts = {}) => {
+    let file = opts.file;
+    if (!file) {
+      const r = await dialog.showOpenDialog(win, {
+        title: opts.name ? `Where is the project "${opts.name}"?` : 'Open a Lazy Mixtape Maker project',
+        defaultPath: opts.name ? path.join(loadSettings().outputDir || app.getPath('music'), opts.name) : undefined,
+        properties: ['openFile'],
+        filters: [{ name: 'Lazy Mixtape Maker project', extensions: ['lmm'] }],
+      });
+      if (r.canceled) return null;
+      file = r.filePaths[0];
+    }
+    const { doc, hash } = projectEdit.readProject(file);
+    return { file, hash, uids: LP.uids(doc), ...LP.summarize(doc) };
+  });
+  handle('project:save', async ({ file, hash, items }) => {
+    if (building) throw new Error('The helper is busy with another job');
+    const lmmPath = needLmm();
+    const s = loadSettings();
+    building = new AbortController();
+    try {
+      return await projectEdit.save({
+        file,
+        expectHash: hash,
+        items: items.map((t) => Session.cleanTrack(t)),
+        runLmm: (args, o) => lmm.runCli(lmmPath, args, o),
+        ytdlp,
+        ffmpeg: bins.ffmpeg(),
+        bitrate: s.bitrate,
+        signal: building.signal,
+        onEvent: (ev) => send('build:event', ev),
+      });
+    } finally {
+      building = null;
+    }
+  });
+  handle('lmm:openProject', (file) => {
+    const p = needLmm();
+    lmm.openProject(p, file);
+    return p;
+  });
+
   handle('updates:check', () => updates.check(pkg.version));
   handle('shell:openUrl', (url) => {
     if (/^https:\/\//.test(url)) shell.openExternal(url);

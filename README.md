@@ -35,6 +35,28 @@ key, where the intro and chorus are. Only Lazy Mixtape Maker can work that out, 
 The first time, open **Settings** and use **Find it** to point at Lazy Mixtape Maker if the helper didn't find it.
 You can also open the `.m3u8` yourself with Lazy Mixtape Maker's **Add playlist** button.
 
+## Changing a mix made in Lazy Mixtape Maker
+
+**Edit LMM project** opens a `.lmm` project saved by Lazy Mixtape Maker. Its songs show up marked **MIX**. Add songs
+from YouTube Music or your files, take songs out, drag them into a new order, then press **Save to project**.
+
+- Before saving, the helper warns that the mix will change: Lazy Mixtape Maker re-plans what it chose by itself
+  (tempos, blends, AI effects), mostly around the songs you added, removed or moved.
+- Your own changes on the other songs stay: start and end points you set, transitions you picked between songs that
+  are still next to each other, effects you added, "no vocals", video settings and covers.
+- The helper doesn't re-plan anything itself. It uses Lazy Mixtape Maker's own command line (`edit ... add` to
+  analyse a new song, `edit ... replan` after the tracks are in the new order), so the result is the same as making
+  the changes in Lazy Mixtape Maker. That's why Lazy Mixtape Maker has to be installed and set in **Settings**.
+- A copy of the project is saved beside it first (`My Mix.backup-<date>.lmm`). If anything goes wrong, the project
+  is put back exactly as it was.
+- New YouTube songs are saved in the project's `songs` folder. Your own files are copied there too when the project
+  keeps its songs there (Lazy Mixtape Maker's "copy songs into the project" setting); otherwise they're used where
+  they are.
+- Close the project in Lazy Mixtape Maker before saving, or it could save over the changes.
+
+On the phone, **Edit LMM project** reads a `.lmm` you copied there, lets you plan the same changes, and
+**Send to desktop** passes them on. The desktop app asks where the project is, then you press **Save to project**.
+
 ## Phone to computer
 
 1. On the phone, search YouTube Music or add songs from the phone, and put them in order.
@@ -85,8 +107,11 @@ cd android && ./gradlew assembleDebug
 ## How it's put together
 
 - `renderer/`: the screens, plain HTML/CSS/JS, shared by both apps.
-- `shared/`: the session format, file naming and matching rules, and YouTube Music search parsing (also shared).
-- `main/`: the desktop app (Electron): yt-dlp, ffmpeg, copying files, building the folder, starting Lazy Mixtape Maker.
+- `shared/`: the session format, reading and rewriting Lazy Mixtape Maker projects (`lmmproject.js`), file naming and matching rules, and YouTube Music search parsing (also shared).
+- `main/`: the desktop app (Electron): yt-dlp, ffmpeg, copying files, building the folder, starting Lazy Mixtape Maker,
+  and saving changes into a project through Lazy Mixtape Maker's command line (`projectedit.js`).
+- `test/lmm-real/`: tests that run the helper against Lazy Mixtape Maker's real session and plan code
+  (set `LMM_SRC` to its source folder).
 - `renderer/platform-android.js` + `android-app/`: the Android app (Capacitor).
 
 Coded by Claude & Emmanuel Hoachlander. GPL-3.0, like Lazy Mixtape Maker.

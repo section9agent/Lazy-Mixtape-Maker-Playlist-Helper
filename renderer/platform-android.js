@@ -148,6 +148,15 @@
       const [f] = await pick('.lmmhelper,application/json,application/octet-stream', false);
       return f ? S.parse(await f.text()) : null;
     },
+    // The phone only reads a project; the desktop app saves the changes into it (with Lazy Mixtape Maker).
+    openProject: async () => {
+      const [f] = await pick('*/*', false);
+      if (!f) return null;
+      const doc = window.LmmProject.parse(await f.text());
+      return { file: f.name, hash: '', uids: window.LmmProject.uids(doc), ...window.LmmProject.summarize(doc) };
+    },
+    saveProject: unsupported,
+    openProjectInLmm: unsupported,
     build: unsupported,
     stopBuild: async () => true,
     openFolder: unsupported,

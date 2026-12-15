@@ -134,6 +134,7 @@ button.icon { font-size: 16px; padding: 6px 10px; }
 .num { font-family: var(--mono); color: var(--pink); text-align: right; }
 .badge { font-family: var(--mono); font-size: 10px; letter-spacing: 1px; text-align: center; border-radius: 4px; padding: 2px 0; border: 1px solid; }
 .badge.youtube { color: #ff6b8b; border-color: #ff6b8b; }
+.badge.lmm { color: #c79bff; border-color: #c79bff; }
 .badge.local { color: var(--blue-hot); border-color: var(--blue-hot); }
 .badge.device { color: var(--warn); border-color: var(--warn); }
 .state { font-size: 12px; font-family: var(--mono); min-width: 70px; text-align: right; }
@@ -196,3 +197,9 @@ menu { display: flex; gap: 8px; justify-content: flex-end; margin: 6px 0 0; padd
   .track { grid-template-columns: 28px 24px 46px 1fr auto 28px; cursor: default; }
   .track .state { display: none; }
 }
+
+/* editing a Lazy Mixtape Maker project */
+.banner.project { border-color: var(--blue); background: rgba(41, 198, 255, 0.10); justify-content: space-between; }
+.banner.project b { color: var(--blue-hot); }
+.changes { font-family: var(--mono); color: var(--blue-hot); }
+#projectDlg .dlg { max-width: 560px; }
