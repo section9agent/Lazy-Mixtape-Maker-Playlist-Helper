@@ -13,8 +13,9 @@
   // Where a song comes from:
   //   youtube - a YouTube / YouTube Music song; `url` is enough for the desktop app to download it
   //   local   - a file on the desktop computer; `path` points to it
-  //   device  - a song on the phone. The phone's path means nothing on the PC, so the desktop app looks for
-  //             the same song (by artist, title and length) in your music folders.
+  //   device  - a song on the phone. The phone's path means nothing on the PC, so either the phone sends the
+  //             file itself in a song pack (`packed`, see songpack.js), or the desktop app looks for the same
+  //             song (by artist, title and length) in your music folders.
   //   lmm     - a track already in the Lazy Mixtape Maker project being edited (`project`); `uid` is its track id
   const SOURCES = ['youtube', 'local', 'device', 'lmm'];
 
@@ -65,9 +66,13 @@
       out.path = str(t.path);
       out.filename = str(t.filename) || out.path.split(/[\\/]/).pop();
       out.size = num(t.size);
+      if (t.fromPack) out.fromPack = true;   // unpacked from a phone's song pack (main/songpack.js)
     } else {
       out.filename = str(t.filename);
       out.size = num(t.size);
+      // In a song pack (.lmmpack), where the phone put this song's file: always a plain file in songs/.
+      const packed = str(t.packed);
+      if (/^songs\/[^\\/\u0000-\u001f]+$/.test(packed) && !/^songs\/\.\.?$/.test(packed)) out.packed = packed;
     }
     return out;
   }

@@ -69,6 +69,7 @@
       <div class="tape-head">
         <h2>Tracklist</h2>
         <span id="tapeStats" class="stats">0 songs · 0:00</span>
+        <button id="btnDupes" class="ghost small" title="Look for songs that are in the list more than once">Check for duplicates</button>
         <button id="btnClear" class="ghost small" title="Remove every song">Clear</button>
       </div>
       <ol id="tracklist" class="tracklist"></ol>
@@ -132,6 +133,19 @@
     </form>
   </dialog>
 
+  <dialog id="dupeDlg">
+    <form method="dialog" class="dlg">
+      <h2 id="dupeTitle">Duplicates</h2>
+      <p class="hint">The first copy of each song stays. Ticked copies are removed; untick any you want to keep.</p>
+      <div id="dupeList" class="dupes"></div>
+      <p id="dupeProjectNote" class="hint hidden">Songs removed from the mix only leave the project when you press "Save to project", which shows the usual warning first.</p>
+      <menu>
+        <button value="cancel" class="ghost">Cancel</button>
+        <button value="remove" id="dupeRemove" class="neon">Remove ticked copies</button>
+      </menu>
+    </form>
+  </dialog>
+
   <dialog id="aboutDlg">
     <form method="dialog" class="dlg about">
       <h2 class="logo-main">LAZY MIXTAPE MAKER</h2>
@@ -159,6 +173,8 @@
   <script src="../shared/session.js"></script>
   <script src="../shared/ytmusic.js"></script>
   <script src="../shared/lmmproject.js"></script>
+  <script src="../shared/songpack.js"></script>
+  <script src="../shared/duplicates.js"></script>
   <script src="platform-android.js"></script>
   <script src="app.js"></script>
 </body>

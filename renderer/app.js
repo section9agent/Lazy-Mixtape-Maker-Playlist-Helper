@@ -436,6 +436,56 @@
     saveDraft();
   });
 
+  // ---------- duplicates ----------
+  function songLine(t, i) {
+    return `${String(i + 1).padStart(2, '0')}  ${N.displayName(t)}${t.duration ? '  (' + N.fmtTime(t.duration) + ')' : ''}`;
+  }
+
+  $('btnDupes').addEventListener('click', () => {
+    const groups = window.HelperDuplicates.find(state.tracks);
+    if (!groups.length) {
+      log(`No duplicates in the ${state.tracks.length} song${state.tracks.length === 1 ? '' : 's'}.`, 'good');
+      return;
+    }
+    const list = $('dupeList');
+    list.textContent = '';
+    const boxes = [];
+    let count = 0;
+    for (const g of groups) {
+      const box = el('div', 'dupe-group');
+      box.append(el('div', 'dupe-keep', `Keeps ${songLine(state.tracks[g.keep], g.keep)}`));
+      for (const c of g.copies) {
+        count++;
+        const row = el('label', 'check dupe-copy');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = c.strong;
+        cb.dataset.index = c.index;
+        boxes.push(cb);
+        const text = el('span', '');
+        text.append(el('span', 'dupe-name', songLine(state.tracks[c.index], c.index)),
+          el('span', 'dupe-why', ` is ${c.why}${c.lengthNote ? ', but the ' + c.lengthNote : ''}`));
+        row.append(cb, text);
+        box.append(row);
+      }
+      list.append(box);
+    }
+    $('dupeTitle').textContent = `${count} possible duplicate${count === 1 ? '' : 's'}`;
+    $('dupeProjectNote').classList.toggle('hidden', !state.project);
+    const d = $('dupeDlg');
+    d.returnValue = '';
+    d.addEventListener('close', () => {
+      if (d.returnValue !== 'remove') return;
+      const drop = new Set(boxes.filter((b) => b.checked).map((b) => Number(b.dataset.index)));
+      if (!drop.size) return;
+      state.tracks = state.tracks.filter((_, i) => !drop.has(i));
+      renderTracks();
+      saveDraft();
+      log(`Removed ${drop.size} duplicate${drop.size === 1 ? '' : 's'}.${state.project ? ' Press "Save to project" to change the mix.' : ''}`, 'good');
+    }, { once: true });
+    d.showModal();
+  });
+
   $('mixName').addEventListener('input', () => {
     state.name = $('mixName').value.trim();
     saveDraft();
@@ -450,7 +500,7 @@
   });
   $('btnSave').addEventListener('click', (e) => guard(async () => {
     if (!state.tracks.length) throw new Error('Add some songs first');
-    const where = await H.saveSession(session());
+    const where = await H.saveSession(session(), (m) => log(m));
     if (where) log(`Session saved: ${where}`, 'good');
   }, e.currentTarget));
   $('btnOpen').addEventListener('click', (e) => guard(async () => {

@@ -8,6 +8,9 @@
   const S = window.HelperSession;
   const Y = window.HelperYtMusic;
   const N = window.HelperNames;
+  const Pack = window.HelperSongPack;
+  // The song files picked since the app opened, so "Send to desktop" can pack them (see shared/songpack.js).
+  const picked = new Map();
   const SETTINGS_KEY = 'lmmh-settings';
 
   function settings() {
@@ -66,6 +69,7 @@
   async function deviceTrack(file) {
     const base = file.name.replace(/\.[^.]+$/, '').replace(/^\d{1,3}\s*[-._)]\s*/, '');
     const m = /^(.+?)\s+-\s+(.+)$/.exec(base);
+    picked.set(Pack.key({ filename: file.name, size: file.size }), file);
     return {
       source: 'device',
       filename: file.name,
@@ -86,7 +90,86 @@
     }
   }
 
-  async function shareSession(session) {
+  // Reads a Blob as base64 (what Capacitor's Filesystem takes on a phone), without loading anything else.
+  function base64Of(blob) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
+      r.onerror = () => reject(r.error || new Error('Could not read a song file'));
+      r.readAsDataURL(blob);
+    });
+  }
+
+  // Writes a big Blob to the app's cache a few MB at a time, so the phone never holds the whole pack in memory.
+  async function writeBig(name, blob, onProgress) {
+    const STEP = 3 * 1024 * 1024;   // a multiple of 3, so each piece is whole base64
+    try {
+      const old = await P.Filesystem.readdir({ path: '', directory: 'CACHE' });
+      for (const f of old.files || []) {
+        const n = typeof f === 'string' ? f : f.name;
+        if (/\.lmmpack$/i.test(n)) await P.Filesystem.deleteFile({ path: n, directory: 'CACHE' }).catch(() => {});
+      }
+    } catch (e) { /* nothing to clear */ }
+    let uri = '';
+    for (let off = 0; off < blob.size || off === 0; off += STEP) {
+      const data = await base64Of(blob.slice(off, off + STEP));
+      if (off === 0) uri = (await P.Filesystem.writeFile({ path: name, data, directory: 'CACHE' })).uri;
+      else await P.Filesystem.appendFile({ path: name, data, directory: 'CACHE' });
+      if (onProgress) onProgress(Math.min(off + STEP, blob.size), blob.size);
+      if (blob.size === 0) break;
+    }
+    return uri;
+  }
+
+  // "Send to desktop": with phone songs picked in this visit, offer to pack the song files in too.
+  async function shareSession(session, say) {
+    const devices = session.tracks.filter((t) => t.source === 'device');
+    const have = devices.filter((t) => picked.has(Pack.key(t)));
+    if (have.length) {
+      const bytes = have.reduce((n, t) => n + picked.get(Pack.key(t)).size, 0);
+      let msg = `Pack the ${have.length} song file${have.length === 1 ? '' : 's'} from this phone (${Pack.sizeText(bytes)}) with the playlist, so the computer gets the songs themselves?`;
+      if (have.length < devices.length) {
+        const left = devices.length - have.length;
+        msg += `\n\n${left} other phone song${left === 1 ? " wasn't" : "s weren't"} picked since the app opened, so ${left === 1 ? "it can't" : "they can't"} go in. Add ${left === 1 ? 'it' : 'them'} again first if you want ${left === 1 ? 'it' : 'them'} packed.`;
+      }
+      msg += '\n\nCancel sends just the playlist.';
+      if (confirm(msg)) return sharePack(session, say);
+    }
+    return sharePlain(session);
+  }
+
+  async function sharePack(session, say) {
+    const log = say || (() => {});
+    const name = N.safeName(session.name || 'mixtape', 60) + Pack.EXT;
+    let last = -1;
+    const res = await Pack.pack(session, picked, S, (done, total) => {
+      const pct = Math.floor((done / Math.max(total, 1)) * 100);
+      if (pct >= last + 25) {
+        last = pct;
+        log(`Checking the song files… ${pct}%`);
+      }
+    });
+    if (!(P.Filesystem && P.Share)) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(res.blob);
+      a.download = name;
+      a.click();
+      return `${name} with ${res.packed} song${res.packed === 1 ? '' : 's'}`;
+    }
+    last = -1;
+    const uri = await writeBig(name, res.blob, (done, total) => {
+      const pct = Math.floor((done / Math.max(total, 1)) * 100);
+      if (pct >= last + 20) {
+        last = pct;
+        log(`Making the pack… ${pct}%`);
+      }
+    });
+    await P.Share.share({ title: session.name, text: 'Lazy Mixtape Maker playlist helper song pack', files: [uri], dialogTitle: 'Send the songs and playlist to your computer' });
+    if (res.missing.length) log(`${res.missing.length} phone song${res.missing.length === 1 ? " isn't" : "s aren't"} in the pack; the computer will look for ${res.missing.length === 1 ? 'it' : 'them'} in its music folders.`);
+    return `${name} with ${res.packed} song${res.packed === 1 ? '' : 's'}, ${Pack.sizeText(res.blob.size)} (shared)`;
+  }
+
+  async function sharePlain(session) {
     const name = N.safeName(session.name || 'mixtape', 60) + S.EXT;
     const text = S.serialize(session);
     if (P.Filesystem && P.Share) {

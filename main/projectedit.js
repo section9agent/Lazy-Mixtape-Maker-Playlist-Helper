@@ -115,7 +115,8 @@ async function save({ file, expectHash, items, runLmm, ytdlp, ffmpeg, bitrate = 
           f = freeName(songsDir, names.safeName(path.basename(it.path, path.extname(it.path)), 120), '.mp3');
           await convertToMp3(ffmpeg, it.path, f, bitrate, signal);
           onEvent({ type: 'track', index, label, state: 'converted' });
-        } else if (intoSongs && path.resolve(path.dirname(it.path)) !== path.resolve(songsDir)) {
+        } else if ((intoSongs || it.fromPack) && path.resolve(path.dirname(it.path)) !== path.resolve(songsDir)) {
+          // (songs unpacked from a phone's song pack always move into the project, so it doesn't lean on the pack's folder)
           fs.mkdirSync(songsDir, { recursive: true });
           f = freeName(songsDir, path.basename(it.path, path.extname(it.path)), path.extname(it.path));
           fs.copyFileSync(it.path, f);

@@ -1,0 +1,177 @@
+// Song packs (.lmmpack): a session plus the phone's own song files, in one ordinary zip file, so the
+// desktop app gets the actual songs and doesn't have to hunt for copies of them.
+//
+// Inside the zip:
+//   session.lmmhelper        the session; each packed phone song has `packed: "songs/03 - Artist - Title.mp3"`
+//   songs/<n> - <filename>   the song files, stored as they are (music is already compressed, so no deflate)
+//
+// This file builds the zip in the Android app (from the File objects the person picked) and has the
+// small helpers both sides share. The desktop unpacks it with main/songpack.js.
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.HelperSongPack = api;
+})(typeof self !== 'undefined' ? self : this, function () {
+  const EXT = '.lmmpack';
+  const SESSION_ENTRY = 'session.lmmhelper';
+  const SONG_DIR = 'songs/';
+  const LIMIT = 0xfffff000;   // a plain zip tops out just under 4 GB; packs that big are refused with a clear message
+
+  // ---------- CRC-32 (the checksum zip files use) ----------
+  const TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crcUpdate(crc, bytes) {
+    let c = crc ^ 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  async function crcOfBlob(blob, onBytes) {
+    const STEP = 4 * 1024 * 1024;
+    let crc = 0;
+    for (let off = 0; off < blob.size; off += STEP) {
+      const part = new Uint8Array(await blob.slice(off, off + STEP).arrayBuffer());
+      crc = crcUpdate(crc, part);
+      if (onBytes) onBytes(part.length);
+    }
+    return crc;
+  }
+
+  // ---------- names ----------
+  // The name a song gets inside the pack: its place in the mix, then its own file name, made safe for any computer.
+  function entryName(index, filename) {
+    const base = String(filename || 'song').split(/[\\/]/).pop()
+      .replace(/[<>:"|?*\u0000-\u001f]/g, '_').replace(/^\.+/, '').trim() || 'song';
+    return `${SONG_DIR}${String(index + 1).padStart(2, '0')} - ${base}`;
+  }
+
+  // A pack's song path is trusted only if it's a plain file right inside songs/ (no "..", no folders).
+  function safeSongEntry(p) {
+    p = String(p || '');
+    if (!p.startsWith(SONG_DIR)) return null;
+    const rest = p.slice(SONG_DIR.length);
+    if (!rest || /[\\/]/.test(rest) || rest === '.' || rest === '..' || /[\u0000-\u001f]/.test(rest)) return null;
+    return p;
+  }
+
+  // ---------- zip writing ----------
+  function dosTime(d) {
+    const time = (d.getHours() << 11) | (d.getMinutes() << 5) | Math.floor(d.getSeconds() / 2);
+    const date = (Math.max(d.getFullYear() - 1980, 0) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    return { time, date };
+  }
+
+  function u8(len) {
+    return new Uint8Array(len);
+  }
+
+  // Builds the zip as a Blob. Files are referenced, not copied, so even a big pack doesn't fill the phone's memory;
+  // each one is read once, in pieces, for its checksum. entries: [{ name, blob }]. onProgress(done, total) in bytes.
+  async function buildZip(entries, onProgress) {
+    const enc = new TextEncoder();
+    const now = dosTime(new Date());
+    const total = entries.reduce((n, e) => n + e.blob.size, 0);
+    let done = 0;
+    let offset = 0;
+    const parts = [];
+    const central = [];
+    for (const e of entries) {
+      const name = enc.encode(e.name);
+      const size = e.blob.size;
+      const crc = await crcOfBlob(e.blob, (n) => {
+        done += n;
+        if (onProgress) onProgress(done, total);
+      });
+      if (offset + 30 + name.length + size > LIMIT) {
+        throw new Error('These songs add up to more than 4 GB, which is too big for one pack. Send the mix in two parts, or leave the biggest songs out.');
+      }
+      const h = u8(30 + name.length);
+      const v = new DataView(h.buffer);
+      v.setUint32(0, 0x04034b50, true);
+      v.setUint16(4, 20, true);           // version needed
+      v.setUint16(6, 0x0800, true);       // names are UTF-8
+      v.setUint16(8, 0, true);            // stored, not compressed
+      v.setUint16(10, now.time, true);
+      v.setUint16(12, now.date, true);
+      v.setUint32(14, crc, true);
+      v.setUint32(18, size, true);
+      v.setUint32(22, size, true);
+      v.setUint16(26, name.length, true);
+      v.setUint16(28, 0, true);
+      h.set(name, 30);
+      parts.push(h, e.blob);
+
+      const c = u8(46 + name.length);
+      const cv = new DataView(c.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, now.time, true);
+      cv.setUint16(14, now.date, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, size, true);
+      cv.setUint32(24, size, true);
+      cv.setUint16(28, name.length, true);
+      cv.setUint32(42, offset, true);
+      c.set(name, 46);
+      central.push(c);
+      offset += h.length + size;
+    }
+    const cdSize = central.reduce((n, c) => n + c.length, 0);
+    const end = u8(22);
+    const ev = new DataView(end.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, cdSize, true);
+    ev.setUint32(16, offset, true);
+    return new Blob([...parts, ...central, end], { type: 'application/zip' });
+  }
+
+  // Puts the songs the phone still has into a pack. files: Map of key(track) -> File.
+  // Returns { blob, packed, missing } where missing are phone songs that weren't picked since the app opened.
+  async function pack(session, files, Session, onProgress) {
+    const tracks = session.tracks.map((t) => ({ ...t }));
+    const entries = [];
+    const missing = [];
+    let n = 0;
+    tracks.forEach((t, i) => {
+      if (t.source !== 'device') return;
+      const f = files.get(key(t));
+      if (!f) {
+        missing.push(t);
+        return;
+      }
+      t.packed = entryName(i, t.filename || f.name);
+      entries.push({ name: t.packed, blob: f });
+      n++;
+    });
+    const text = Session.serialize({ ...session, tracks });
+    entries.unshift({ name: SESSION_ENTRY, blob: new Blob([text], { type: 'application/json' }) });
+    const blob = await buildZip(entries, onProgress);
+    return { blob, packed: n, missing };
+  }
+
+  // The phone remembers picked files by name and size (track ids are made later and can change).
+  function key(t) {
+    return `${t.filename || ''}|${Number(t.size) || 0}`;
+  }
+
+  function sizeText(bytes) {
+    if (bytes >= 1e9) return (bytes / 1e9).toFixed(1) + ' GB';
+    if (bytes >= 1e6) return Math.round(bytes / 1e6) + ' MB';
+    return Math.max(1, Math.round(bytes / 1e3)) + ' KB';
+  }
+
+  return { EXT, SESSION_ENTRY, SONG_DIR, LIMIT, crcUpdate, crcOfBlob, entryName, safeSongEntry, buildZip, pack, key, sizeText };
+});
