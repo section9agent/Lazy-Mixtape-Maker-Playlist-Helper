@@ -100,9 +100,24 @@
     });
   }
 
-  // Writes a big Blob to the app's cache a few MB at a time, so the phone never holds the whole pack in memory.
-  async function writeBig(name, blob, onProgress) {
+  // Where packs are kept on the phone: Documents/LMM Playlist Helper, so they can be sent again or opened later.
+  const KEEP_DIR = 'LMM Playlist Helper';
+
+  // Writes a big Blob a few MB at a time, so the phone never holds the whole pack in memory.
+  async function writeBig(where, name, blob, onProgress) {
     const STEP = 3 * 1024 * 1024;   // a multiple of 3, so each piece is whole base64
+    let uri = '';
+    for (let off = 0; off === 0 || off < blob.size; off += STEP) {
+      const data = await base64Of(blob.slice(off, off + STEP));
+      if (off === 0) uri = (await P.Filesystem.writeFile({ path: name, data, directory: where, recursive: true })).uri;
+      else await P.Filesystem.appendFile({ path: name, data, directory: where });
+      if (onProgress) onProgress(Math.min(off + STEP, blob.size), blob.size);
+      if (blob.size <= STEP) break;
+    }
+    return uri;
+  }
+
+  async function clearOldCachePacks() {
     try {
       const old = await P.Filesystem.readdir({ path: '', directory: 'CACHE' });
       for (const f of old.files || []) {
@@ -110,37 +125,32 @@
         if (/\.lmmpack$/i.test(n)) await P.Filesystem.deleteFile({ path: n, directory: 'CACHE' }).catch(() => {});
       }
     } catch (e) { /* nothing to clear */ }
-    let uri = '';
-    for (let off = 0; off < blob.size || off === 0; off += STEP) {
-      const data = await base64Of(blob.slice(off, off + STEP));
-      if (off === 0) uri = (await P.Filesystem.writeFile({ path: name, data, directory: 'CACHE' })).uri;
-      else await P.Filesystem.appendFile({ path: name, data, directory: 'CACHE' });
-      if (onProgress) onProgress(Math.min(off + STEP, blob.size), blob.size);
-      if (blob.size === 0) break;
-    }
-    return uri;
   }
 
-  // "Send to desktop": with phone songs picked in this visit, offer to pack the song files in too.
-  async function shareSession(session, say) {
-    const devices = session.tracks.filter((t) => t.source === 'device');
-    const have = devices.filter((t) => picked.has(Pack.key(t)));
-    if (have.length) {
-      const bytes = have.reduce((n, t) => n + picked.get(Pack.key(t)).size, 0);
-      let msg = `Pack the ${have.length} song file${have.length === 1 ? '' : 's'} from this phone (${Pack.sizeText(bytes)}) with the playlist, so the computer gets the songs themselves?`;
-      if (have.length < devices.length) {
-        const left = devices.length - have.length;
-        msg += `\n\n${left} other phone song${left === 1 ? " wasn't" : "s weren't"} picked since the app opened, so ${left === 1 ? "it can't" : "they can't"} go in. Add ${left === 1 ? 'it' : 'them'} again first if you want ${left === 1 ? 'it' : 'them'} packed.`;
+  // Saves the pack in Documents/LMM Playlist Helper. Android 10 and older ask for storage permission first.
+  // If the phone won't allow it, the pack goes in the app's own cache and is only shared.
+  async function keepPack(name, blob, progress) {
+    try {
+      const perm = await P.Filesystem.checkPermissions().catch(() => null);
+      if (perm && perm.publicStorage && perm.publicStorage !== 'granted') {
+        const asked = await P.Filesystem.requestPermissions().catch(() => null);
+        if (!asked || asked.publicStorage !== 'granted') throw new Error('no storage permission');
       }
-      msg += '\n\nCancel sends just the playlist.';
-      if (confirm(msg)) return sharePack(session, say);
+      const uri = await writeBig('DOCUMENTS', `${KEEP_DIR}/${name}`, blob, progress);
+      return { uri, kept: `Documents/${KEEP_DIR}/${name}` };
+    } catch (e) {
+      await clearOldCachePacks();
+      const uri = await writeBig('CACHE', name, blob, progress);
+      return { uri, kept: '' };
     }
-    return sharePlain(session);
   }
 
-  async function sharePack(session, say) {
+  // "Send to desktop": the playlist and the phone's own song files, packed into one file, saved on the phone,
+  // then handed to Android's share menu.
+  async function sendToDesktop(session, say) {
     const log = say || (() => {});
     const name = N.safeName(session.name || 'mixtape', 60) + Pack.EXT;
+    const devices = session.tracks.filter((t) => t.source === 'device');
     let last = -1;
     const res = await Pack.pack(session, picked, S, (done, total) => {
       const pct = Math.floor((done / Math.max(total, 1)) * 100);
@@ -149,40 +159,55 @@
         log(`Checking the song files… ${pct}%`);
       }
     });
+    if (devices.length) log(`Packing ${res.packed} song file${res.packed === 1 ? '' : 's'} from this phone (${Pack.sizeText(res.blob.size)}).`);
+    if (res.missing.length) {
+      log(`${res.missing.length} phone song${res.missing.length === 1 ? " wasn't" : "s weren't"} picked since the app was opened, so ${res.missing.length === 1 ? "it isn't" : "they aren't"} in the pack. Add ${res.missing.length === 1 ? 'it' : 'them'} again to include ${res.missing.length === 1 ? 'it' : 'them'}; otherwise the computer looks in its music folders.`, 'err');
+    }
     if (!(P.Filesystem && P.Share)) {
+      // Plain browser preview: download the file.
       const a = document.createElement('a');
       a.href = URL.createObjectURL(res.blob);
       a.download = name;
       a.click();
-      return `${name} with ${res.packed} song${res.packed === 1 ? '' : 's'}`;
+      return name;
     }
     last = -1;
-    const uri = await writeBig(name, res.blob, (done, total) => {
+    const { uri, kept } = await keepPack(name, res.blob, (done, total) => {
       const pct = Math.floor((done / Math.max(total, 1)) * 100);
-      if (pct >= last + 20) {
+      if (res.blob.size > 8e6 && pct >= last + 20) {
         last = pct;
-        log(`Making the pack… ${pct}%`);
+        log(`Saving the pack… ${pct}%`);
       }
     });
-    await P.Share.share({ title: session.name, text: 'Lazy Mixtape Maker playlist helper song pack', files: [uri], dialogTitle: 'Send the songs and playlist to your computer' });
-    if (res.missing.length) log(`${res.missing.length} phone song${res.missing.length === 1 ? " isn't" : "s aren't"} in the pack; the computer will look for ${res.missing.length === 1 ? 'it' : 'them'} in its music folders.`);
-    return `${name} with ${res.packed} song${res.packed === 1 ? '' : 's'}, ${Pack.sizeText(res.blob.size)} (shared)`;
+    log(kept ? `Saved on this phone in ${kept}.` : "This phone didn't allow saving to Documents, so the pack is only shared.", kept ? 'good' : 'err');
+    try {
+      await P.Share.share({ title: session.name, text: 'Lazy Mixtape Maker playlist helper song pack', files: [uri], dialogTitle: 'Send the songs and playlist to your computer' });
+    } catch (e) {
+      if (!/cancel/i.test(e.message || '')) throw e;   // closing the share menu is fine: the pack is saved
+    }
+    return `${name} with ${res.packed} song file${res.packed === 1 ? '' : 's'}`;
   }
 
-  async function sharePlain(session) {
-    const name = N.safeName(session.name || 'mixtape', 60) + S.EXT;
-    const text = S.serialize(session);
-    if (P.Filesystem && P.Share) {
-      const w = await P.Filesystem.writeFile({ path: name, data: text, directory: 'CACHE', encoding: 'utf8' });
-      await P.Share.share({ title: session.name, text: 'Lazy Mixtape Maker playlist helper session', files: [w.uri], dialogTitle: 'Send the session to your computer' });
-      return `${name} (shared)`;
+  // Opens anything the phone was given: a song pack, a session, or a Lazy Mixtape Maker project.
+  async function openAnything() {
+    const [f] = await pick('*/*', false);
+    if (!f) return null;
+    if (await Pack.isZip(f)) {
+      const { text, songs } = await Pack.unpackLazy(f);
+      const session = S.parse(text);
+      for (const t of session.tracks) {
+        if (t.source === 'device' && t.packed && songs.has(t.packed)) picked.set(Pack.key(t), songs.get(t.packed));
+      }
+      return { type: 'session', session };
     }
-    // Plain browser preview: download the file.
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-    a.download = name;
-    a.click();
-    return name;
+    const text = await f.text();
+    // Lazy Mixtape Maker writes NaN into its projects, which plain JSON.parse refuses, so look for its format
+    // marker near the start (as the desktop does) and let LmmProject.parse read it.
+    if (text.slice(0, 400).includes('"' + window.LmmProject.FORMAT + '"')) {
+      const d = window.LmmProject.parse(text);
+      return { type: 'project', project: { file: f.name, hash: '', uids: window.LmmProject.uids(d), ...window.LmmProject.summarize(d) } };
+    }
+    return { type: 'session', session: S.parse(text) };
   }
 
   const unsupported = () => Promise.reject(new Error('This happens in the desktop app'));
@@ -226,18 +251,9 @@
     pickDir: async () => null,
     pickLmm: unsupported,
     findLmm: async () => null,
-    saveSession: shareSession,
-    openSession: async () => {
-      const [f] = await pick('.lmmhelper,application/json,application/octet-stream', false);
-      return f ? S.parse(await f.text()) : null;
-    },
-    // The phone only reads a project; the desktop app saves the changes into it (with Lazy Mixtape Maker).
-    openProject: async () => {
-      const [f] = await pick('*/*', false);
-      if (!f) return null;
-      const doc = window.LmmProject.parse(await f.text());
-      return { file: f.name, hash: '', uids: window.LmmProject.uids(doc), ...window.LmmProject.summarize(doc) };
-    },
+    saveSession: sendToDesktop,
+    openSession: openAnything,
+    openProject: unsupported,
     saveProject: unsupported,
     openProjectInLmm: unsupported,
     build: unsupported,

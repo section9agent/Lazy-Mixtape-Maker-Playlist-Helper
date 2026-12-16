@@ -171,20 +171,28 @@ app.whenReady().then(() => {
     fs.writeFileSync(r.filePath, Session.serialize(session), 'utf8');
     return r.filePath;
   });
+  const looksLikeProject = (text) => text.slice(0, 400).includes(`"${LP.FORMAT}"`);
   handle('session:open', async (file) => {
     if (!file) {
       const r = await dialog.showOpenDialog(win, {
-        title: 'Open a session or a song pack from the phone',
+        title: 'Open a session, a song pack from the phone, or a Lazy Mixtape Maker project',
         properties: ['openFile'],
         filters: [
-          { name: 'Session or song pack', extensions: [Session.EXT.slice(1), 'lmmpack', 'zip', 'json'] },
+          { name: 'Session, song pack or Lazy Mixtape Maker project', extensions: [Session.EXT.slice(1), 'lmmpack', 'lmm', 'zip', 'json'] },
           { name: 'All files', extensions: ['*'] },
         ],
       });
       if (r.canceled) return null;
       file = r.filePaths[0];
     }
-    if (!songPack.isPack(file)) return Session.parse(fs.readFileSync(file, 'utf8'));
+    if (!songPack.isPack(file)) {
+      const text = fs.readFileSync(file, 'utf8');
+      if (/\.lmm$/i.test(file) || looksLikeProject(text)) {
+        const { doc, hash } = projectEdit.readProject(file);
+        return { type: 'project', project: { file, hash, uids: LP.uids(doc), ...LP.summarize(doc) } };
+      }
+      return { type: 'session', session: Session.parse(text) };
+    }
     // A song pack: the session plus the phone's own song files. Unpack the songs beside the pack.
     const stage = (text) => send('build:event', { type: 'stage', text });
     stage(`Opening the song pack ${path.basename(file)}…`);
@@ -194,7 +202,7 @@ app.whenReady().then(() => {
     const n = res.unpacked + res.reused;
     if (n) stage(`The pack's ${n} phone song${n === 1 ? ' is' : 's are'} in ${res.dir}${res.reused && !res.unpacked ? ' (already unpacked earlier)' : ''}.`);
     if (res.missing.length) stage(`${res.missing.length} phone song${res.missing.length === 1 ? " wasn't" : "s weren't"} in the pack. Use "Find phone songs" for ${res.missing.length === 1 ? 'it' : 'them'}.`);
-    return res.session;
+    return { type: 'session', session: res.session };
   });
 
   handle('build:start', async (session) => {

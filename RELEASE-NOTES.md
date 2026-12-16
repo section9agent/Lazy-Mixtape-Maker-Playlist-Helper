@@ -1,3 +1,19 @@
+## Lazy Mixtape Maker Playlist Helper 0.4.0
+
+**One Open button**
+- **Open session** now opens everything: a helper session, a song pack from the phone, or a `.lmm` project made by
+  Lazy Mixtape Maker. The separate **Edit LMM project** button is gone. Works the same on the computer and the phone.
+
+**Send to desktop always packs (Android)**
+- **Send to desktop** no longer asks. It packs the playlist and the phone songs into a `.lmmpack`, saves it on the
+  phone in **Documents/LMM Playlist Helper**, then opens the share menu. Cancelling the share keeps the saved file.
+- **Open session** on the phone opens that pack again, songs included, so you can keep editing and send it again.
+- Opening a `.lmm` project on the phone with Lazy Mixtape Maker's "not a number" values in it no longer fails.
+
+**Choose which copy to keep**
+- **Check for duplicates** now lets you pick, for each repeated song, which copy stays (each one says where it comes
+  from: YouTube, a file, the phone, or already in the mix), or **Keep them all**. Copies that will go are crossed out.
+
 ## Lazy Mixtape Maker Playlist Helper 0.3.0
 
 **Send the phone's songs to the computer**

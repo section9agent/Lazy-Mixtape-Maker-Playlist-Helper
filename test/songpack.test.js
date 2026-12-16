@@ -126,3 +126,27 @@ test('a zip without a session is refused clearly', async () => {
   fs.writeFileSync(f, Buffer.from(await blob.arrayBuffer()));
   await assert.rejects(songPack.open(f), /no playlist helper session/);
 });
+
+test('the phone can open a pack again and get its songs back without copying them', async () => {
+  const dir = tmpdir();
+  const songA = bytes(300000, 5);
+  const { file } = await makePack(dir, [['Daft Punk - One More Time.mp3', songA]]);
+  const blob = new Blob([fs.readFileSync(file)]);
+  assert.strictEqual(await Pack.isZip(blob), true);
+  assert.strictEqual(await Pack.isZip(new Blob(['{"format":1}'])), false);
+  const { text, songs } = await Pack.unpackLazy(blob);
+  const s = Session.parse(text);
+  const t = s.tracks[0];
+  assert.strictEqual(t.packed, 'songs/01 - Daft Punk - One More Time.mp3');
+  const got = Buffer.from(await songs.get(t.packed).arrayBuffer());
+  assert.ok(got.equals(songA));
+
+  // A pack someone re-zipped with compression opens too.
+  const re = path.join(dir, 're.zip');
+  execFileSync('python3', ['-c', `import sys,zipfile
+src=zipfile.ZipFile(sys.argv[1]); out=zipfile.ZipFile(sys.argv[2],'w',zipfile.ZIP_DEFLATED)
+for n in src.namelist(): out.writestr('x/'+n, src.read(n))
+out.close()`, file, re]);
+  const again = await Pack.unpackLazy(new Blob([fs.readFileSync(re)]));
+  assert.ok(Buffer.from(await again.songs.get(t.packed).arrayBuffer()).equals(songA));
+});

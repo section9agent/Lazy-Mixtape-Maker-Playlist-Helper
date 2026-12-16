@@ -37,7 +37,7 @@ You can also open the `.m3u8` yourself with Lazy Mixtape Maker's **Add playlist*
 
 ## Changing a mix made in Lazy Mixtape Maker
 
-**Edit LMM project** opens a `.lmm` project saved by Lazy Mixtape Maker. Its songs show up marked **MIX**. Add songs
+**Open session** also opens a `.lmm` project saved by Lazy Mixtape Maker. Its songs show up marked **MIX**. Add songs
 from YouTube Music or your files, take songs out, drag them into a new order, then press **Save to project**.
 
 - Before saving, the helper warns that the mix will change: Lazy Mixtape Maker re-plans what it chose by itself
@@ -54,30 +54,33 @@ from YouTube Music or your files, take songs out, drag them into a new order, th
   they are.
 - Close the project in Lazy Mixtape Maker before saving, or it could save over the changes.
 
-On the phone, **Edit LMM project** reads a `.lmm` you copied there, lets you plan the same changes, and
+On the phone, **Open session** reads a `.lmm` you copied there, lets you plan the same changes, and
 **Send to desktop** passes them on. The desktop app asks where the project is, then you press **Save to project**.
 
 ## Phone to computer
 
 1. On the phone, search YouTube Music or add songs from the phone, and put them in order.
-2. Press **Send to desktop**. If you added songs from the phone, it offers to pack those song files in too (it shows
-   the size). Send the file to your computer (Quick Share, Drive, email, USB, whatever's easiest):
-   - `.lmmpack`: the playlist plus the phone's song files, in one zip file.
-   - `.lmmhelper`: just the playlist.
-3. On the computer, **Open session** and pick the file.
-   - A `.lmmpack` is unpacked into a "<name> songs" folder beside it, and those songs are ready to use.
-   - Otherwise, songs that were on the phone are looked for in your **Music folders** (Settings) by artist, title and
-     length: press **Find phone songs**. Anything not found can be picked by hand (click "not found") or removed.
+2. Press **Send to desktop**. It packs the playlist and the song files you added from the phone into one `.lmmpack`
+   file (an ordinary zip), saves it on the phone in **Documents/LMM Playlist Helper**, then opens Android's share
+   menu so you can send it to your computer (Quick Share, Drive, email, USB, whatever's easiest).
+3. On the computer, **Open session** and pick the file. The songs are unpacked into a "<name> songs" folder beside
+   it and are ready to use.
 
-Only songs picked since the phone app was opened can be packed (Android doesn't let an app reopen a file later
-without asking again). Add any older phone songs again first if you want them in the pack.
+**Open session** on the phone opens a saved `.lmmpack` again, with its songs, so you can keep changing the playlist
+and send it again. It also opens an older `.lmmhelper` file.
+
+Phone songs picked before the app was last closed, and not from a reopened pack, can't be packed (Android doesn't let
+an app reopen a file later without asking again); the log says which. Add them again if you want them in the pack.
+Otherwise the computer looks for them in your **Music folders** (Settings) by artist, title and length: press
+**Find phone songs**. Anything not found can be picked by hand (click "not found") or removed.
 
 ## Duplicates
 
 **Check for duplicates** (above the tracklist) lists songs that are in the list more than once and why: the same file,
-the same YouTube video, the same phone file, the same song twice in a mix, or the same artist and title. The first
-copy stays; tick the copies to remove. Same-title songs with very different lengths are left unticked, since they may
-be a remix or another take.
+the same YouTube video, the same phone file, the same song twice in a mix, or the same artist and title. For each
+song you pick which copy to keep (each one shows where it comes from: YouTube, a file, the phone, or already in the
+mix), or **Keep them all**. Sure matches start on the first copy; same-title songs with very different lengths start
+on **Keep them all**, since they may be a remix or another take.
 
 The phone can add single YouTube song links. Album and playlist links work in the desktop app.
 

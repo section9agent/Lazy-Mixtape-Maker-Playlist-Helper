@@ -207,7 +207,10 @@ menu { display: flex; gap: 8px; justify-content: flex-end; margin: 6px 0 0; padd
 /* duplicate checker */
 .dupes { display: flex; flex-direction: column; gap: 10px; max-height: 50vh; overflow-y: auto; }
 .dupe-group { border: 1px solid rgba(41, 198, 255, 0.35); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
-.dupe-keep { color: var(--blue-hot); font-size: 0.9em; }
 .dupe-copy { align-items: flex-start; }
 .dupe-name { font-variant-numeric: tabular-nums; }
-.dupe-why { color: #c79bff; font-size: 0.9em; }
+.dupe-text { display: flex; flex-direction: column; gap: 2px; }
+.dupe-src { color: var(--muted); font-size: 0.85em; word-break: break-all; }
+.dupe-why { color: #c79bff; font-size: 0.85em; }
+.dupe-group:has(input[value=all]:not(:checked)) .dupe-copy:has(input:not(:checked):not([value=all])) .dupe-name { text-decoration: line-through; opacity: 0.6; }
+.dupe-all { color: var(--blue-hot); font-size: 0.9em; }

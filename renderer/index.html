@@ -22,9 +22,8 @@
     </label>
     <nav class="top-actions">
       <button id="btnNew" class="ghost" title="Start an empty mixtape">New</button>
-      <button id="btnOpen" class="ghost" title="Open a session saved here or on the phone">Open session</button>
+      <button id="btnOpen" class="ghost" title="Open a saved session, a song pack from the phone, or a project made in Lazy Mixtape Maker (.lmm)">Open session</button>
       <button id="btnSave" class="ghost" title="Save the song list to finish later or on the other device">Save session</button>
-      <button id="btnProject" class="ghost" title="Change the songs of a mix made in Lazy Mixtape Maker">Edit LMM project</button>
       <button id="btnSettings" class="ghost icon" title="Settings">⚙</button>
       <button id="btnAbout" class="ghost icon" title="About">ⓘ</button>
     </nav>
@@ -136,12 +135,12 @@
   <dialog id="dupeDlg">
     <form method="dialog" class="dlg">
       <h2 id="dupeTitle">Duplicates</h2>
-      <p class="hint">The first copy of each song stays. Ticked copies are removed; untick any you want to keep.</p>
+      <p class="hint">For each song, pick the copy to keep; the others are taken out of the list. Songs that may be another version (a remix, a live take) start on "Keep them all".</p>
       <div id="dupeList" class="dupes"></div>
-      <p id="dupeProjectNote" class="hint hidden">Songs removed from the mix only leave the project when you press "Save to project", which shows the usual warning first.</p>
+      <p id="dupeProjectNote" class="hint hidden">Songs taken out of a Lazy Mixtape Maker mix only leave the project when the changes are saved into it, after the usual warning.</p>
       <menu>
         <button value="cancel" class="ghost">Cancel</button>
-        <button value="remove" id="dupeRemove" class="neon">Remove ticked copies</button>
+        <button value="remove" id="dupeRemove" class="neon">Remove copies</button>
       </menu>
     </form>
   </dialog>

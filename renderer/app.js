@@ -174,14 +174,6 @@
     if (!quiet) log(`Opened the planned changes to "${p.name}". Check the list, then press "Save to project".`, 'good');
   }
 
-  $('btnProject').addEventListener('click', (e) => guard(async () => {
-    if (state.tracks.length && !confirm('Open a Lazy Mixtape Maker project instead of this list? Save this one first if you want to keep it.')) return;
-    const p = await H.openProject({});
-    if (!p) return;
-    enterProject(p);
-    log(`Opened the project "${p.name}" with ${p.tracks.length} songs.`, 'good');
-  }, e.currentTarget));
-
   $('btnCloseProject').addEventListener('click', () => {
     if (projectChanges().text && !confirm('Close the project without saving your changes?')) return;
     leaveProject();
@@ -441,6 +433,15 @@
     return `${String(i + 1).padStart(2, '0')}  ${N.displayName(t)}${t.duration ? '  (' + N.fmtTime(t.duration) + ')' : ''}`;
   }
 
+  // Where a copy comes from, so it's easy to pick the better one (a file you have over a YouTube download, say).
+  function sourceLine(t) {
+    const file = (t.filename || (t.path || '').split(/[\\/]/).pop() || '').trim();
+    if (t.source === 'youtube') return 'YouTube';
+    if (t.source === 'lmm') return 'already in the mix' + (file ? `: ${file}` : '');
+    if (t.source === 'device') return 'on the phone' + (file ? `: ${file}` : '');
+    return 'file' + (file ? `: ${file}` : '');
+  }
+
   $('btnDupes').addEventListener('click', () => {
     const groups = window.HelperDuplicates.find(state.tracks);
     if (!groups.length) {
@@ -449,39 +450,60 @@
     }
     const list = $('dupeList');
     list.textContent = '';
-    const boxes = [];
-    let count = 0;
-    for (const g of groups) {
+    const picks = [];   // per song: () => indexes to remove
+    const btn = $('dupeRemove');
+    const refresh = () => {
+      const n = picks.reduce((k, f) => k + f().length, 0);
+      btn.textContent = n ? `Remove ${n} cop${n === 1 ? 'y' : 'ies'}` : 'Keep them all';
+    };
+    groups.forEach((g, gi) => {
       const box = el('div', 'dupe-group');
-      box.append(el('div', 'dupe-keep', `Keeps ${songLine(state.tracks[g.keep], g.keep)}`));
-      for (const c of g.copies) {
-        count++;
+      const members = [{ index: g.keep, first: true }, ...g.copies];
+      const sure = g.copies.every((c) => c.strong);   // otherwise one may be another version: keep all at first
+      const radios = [];
+      const add = (label, value, checked) => {
         const row = el('label', 'check dupe-copy');
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = c.strong;
-        cb.dataset.index = c.index;
-        boxes.push(cb);
-        const text = el('span', '');
-        text.append(el('span', 'dupe-name', songLine(state.tracks[c.index], c.index)),
-          el('span', 'dupe-why', ` is ${c.why}${c.lengthNote ? ', but the ' + c.lengthNote : ''}`));
-        row.append(cb, text);
+        const r = document.createElement('input');
+        r.type = 'radio';
+        r.name = `dupe-${gi}`;
+        r.value = value;
+        r.checked = checked;
+        r.addEventListener('change', refresh);
+        radios.push(r);
+        row.append(r, label);
         box.append(row);
+      };
+      for (const m of members) {
+        const t = state.tracks[m.index];
+        const text = el('span', 'dupe-text');
+        text.append(el('span', 'dupe-name', songLine(t, m.index)), el('span', 'dupe-src', sourceLine(t)));
+        if (!m.first) {
+          text.append(el('span', 'dupe-why', `${m.why} as ${String(g.keep + 1).padStart(2, '0')}${m.lengthNote ? ', but the ' + m.lengthNote : ''}`));
+        }
+        add(text, String(m.index), sure && m.first);
       }
+      add(el('span', 'dupe-all', 'Keep them all'), 'all', !sure);
+      const all = members.map((m) => m.index);
+      picks.push(() => {
+        const r = radios.find((x) => x.checked);
+        return !r || r.value === 'all' ? [] : all.filter((i) => String(i) !== r.value);
+      });
       list.append(box);
-    }
-    $('dupeTitle').textContent = `${count} possible duplicate${count === 1 ? '' : 's'}`;
+    });
+    const count = groups.length;
+    $('dupeTitle').textContent = `${count} song${count === 1 ? ' is' : 's are'} in the list more than once`;
     $('dupeProjectNote').classList.toggle('hidden', !state.project);
+    refresh();
     const d = $('dupeDlg');
     d.returnValue = '';
     d.addEventListener('close', () => {
       if (d.returnValue !== 'remove') return;
-      const drop = new Set(boxes.filter((b) => b.checked).map((b) => Number(b.dataset.index)));
+      const drop = new Set(picks.flatMap((f) => f()));
       if (!drop.size) return;
       state.tracks = state.tracks.filter((_, i) => !drop.has(i));
       renderTracks();
       saveDraft();
-      log(`Removed ${drop.size} duplicate${drop.size === 1 ? '' : 's'}.${state.project ? ' Press "Save to project" to change the mix.' : ''}`, 'good');
+      log(`Removed ${drop.size} duplicate${drop.size === 1 ? '' : 's'}.${state.project ? (isDesktop ? ' Press "Save to project" to change the mix.' : ' Press "Send to desktop" to save it into the project there.') : ''}`, 'good');
     }, { once: true });
     d.showModal();
   });
@@ -500,16 +522,24 @@
   });
   $('btnSave').addEventListener('click', (e) => guard(async () => {
     if (!state.tracks.length) throw new Error('Add some songs first');
-    const where = await H.saveSession(session(), (m) => log(m));
+    const where = await H.saveSession(session(), (m, kind) => log(m, kind));
     if (where) log(`Session saved: ${where}`, 'good');
   }, e.currentTarget));
   $('btnOpen').addEventListener('click', (e) => guard(async () => {
-    const s = await H.openSession();
-    if (s) {
-      await setSession(s);
-      saveDraft();
-      if (s.tracks.some((t) => t.source === 'device') && isDesktop) log('This session has songs from the phone. Press "Find phone songs" to find them on this computer.');
+    // One button opens all three: a session, a song pack from the phone, or a project made in Lazy Mixtape Maker.
+    const r = await H.openSession();
+    if (!r) return;
+    if (r.type === 'project') {
+      const p = r.project;
+      if (state.tracks.length && !confirm(`Open the Lazy Mixtape Maker project "${p.name}" in place of this list? Save this one first if you want to keep it.`)) return;
+      enterProject(p);
+      log(`Opened the project "${p.name}" with ${p.tracks.length} songs. Add, remove or move songs, then ${isDesktop ? 'press "Save to project"' : 'press "Send to desktop" to save the changes into it on your computer'}.`, 'good');
+      return;
     }
+    const s = r.session;
+    await setSession(s);
+    saveDraft();
+    if (s.tracks.some((t) => t.source === 'device') && isDesktop) log('This session has songs from the phone that weren\'t packed with it. Press "Find phone songs" to find them on this computer.');
   }, e.currentTarget));
 
   // ---------- phone songs ----------

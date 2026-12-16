@@ -162,6 +162,80 @@
     return { blob, packed: n, missing };
   }
 
+  // ---------- zip reading (on the phone, to open a pack it saved or was sent) ----------
+  // Returns [{ name, size, crc, blob }]: each song is a lazy slice of the pack, so nothing is loaded until used.
+  async function readZip(blob) {
+    const NOT = "This isn't a song pack (it isn't a readable zip file)";
+    const tailLen = Math.min(blob.size, 22 + 65535);
+    const tail = new DataView(await blob.slice(blob.size - tailLen).arrayBuffer());
+    let eocd = -1;
+    for (let i = tail.byteLength - 22; i >= 0; i--) {
+      if (tail.getUint32(i, true) === 0x06054b50) {
+        eocd = i;
+        break;
+      }
+    }
+    if (eocd < 0) throw new Error(NOT);
+    const count = tail.getUint16(eocd + 10, true);
+    const cdSize = tail.getUint32(eocd + 12, true);
+    const cdOff = tail.getUint32(eocd + 16, true);
+    const cd = new DataView(await blob.slice(cdOff, cdOff + cdSize).arrayBuffer());
+    const utf8 = new TextDecoder('utf-8');
+    const latin = new TextDecoder('latin1');
+    const out = [];
+    let p = 0;
+    for (let i = 0; i < count; i++) {
+      if (p + 46 > cd.byteLength || cd.getUint32(p, true) !== 0x02014b50) throw new Error(NOT);
+      const flags = cd.getUint16(p + 8, true);
+      const method = cd.getUint16(p + 10, true);
+      const crc = cd.getUint32(p + 16, true);
+      const csize = cd.getUint32(p + 20, true);
+      const size = cd.getUint32(p + 24, true);
+      const nlen = cd.getUint16(p + 28, true);
+      const xlen = cd.getUint16(p + 30, true);
+      const clen = cd.getUint16(p + 32, true);
+      const offset = cd.getUint32(p + 42, true);
+      const raw = new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nlen);
+      const name = (flags & 0x0800 ? utf8 : latin).decode(raw).replace(/\\/g, '/');
+      p += 46 + nlen + xlen + clen;
+      if (flags & 1) continue;   // password protected: not ours
+      const lh = new DataView(await blob.slice(offset, offset + 30).arrayBuffer());
+      if (lh.byteLength < 30 || lh.getUint32(0, true) !== 0x04034b50) throw new Error(NOT);
+      const start = offset + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
+      let data = blob.slice(start, start + csize);
+      if (method === 8) {
+        if (typeof DecompressionStream === 'undefined') continue;
+        data = await new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+      } else if (method !== 0) continue;
+      out.push({ name, size, crc, blob: data });
+    }
+    return out;
+  }
+
+  // Opens a pack: { text (the session), songs: Map(entry name -> Blob) }. Songs are checked when they're used.
+  async function unpackLazy(blob) {
+    const entries = await readZip(blob);
+    const sess = entries.find((e) => e.name === SESSION_ENTRY) || entries.find((e) => /(^|\/)[^/]+\.lmmhelper$/i.test(e.name));
+    if (!sess) throw new Error("This zip file has no playlist helper session in it, so it isn't a song pack");
+    const bytes = new Uint8Array(await sess.blob.arrayBuffer());
+    if (bytes.length !== sess.size || crcUpdate(0, bytes) !== sess.crc) {
+      throw new Error('The playlist inside this pack is damaged. The pack may not have finished copying.');
+    }
+    const prefix = sess.name.includes('/') ? sess.name.slice(0, sess.name.lastIndexOf('/') + 1) : '';
+    const songs = new Map();
+    for (const e of entries) {
+      const n = e.name.startsWith(prefix) ? e.name.slice(prefix.length) : e.name;
+      if (safeSongEntry(n) && e.blob.size === e.size) songs.set(n, e.blob);
+    }
+    return { text: new TextDecoder('utf-8').decode(bytes), songs };
+  }
+
+  async function isZip(blob) {
+    if (blob.size < 4) return false;
+    const v = new DataView(await blob.slice(0, 4).arrayBuffer());
+    return v.getUint32(0, true) === 0x04034b50;
+  }
+
   // The phone remembers picked files by name and size (track ids are made later and can change).
   function key(t) {
     return `${t.filename || ''}|${Number(t.size) || 0}`;
@@ -173,5 +247,5 @@
     return Math.max(1, Math.round(bytes / 1e3)) + ' KB';
   }
 
-  return { EXT, SESSION_ENTRY, SONG_DIR, LIMIT, crcUpdate, crcOfBlob, entryName, safeSongEntry, buildZip, pack, key, sizeText };
+  return { EXT, SESSION_ENTRY, SONG_DIR, LIMIT, crcUpdate, crcOfBlob, entryName, safeSongEntry, buildZip, pack, readZip, unpackLazy, isZip, key, sizeText };
 });
