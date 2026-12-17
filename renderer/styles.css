@@ -20,6 +20,15 @@
 }
 
 * { box-sizing: border-box; }
+/* The phone's own bars: the status bar (clock, icons) at the top and the navigation bar (back, home, recent apps,
+   or the gesture line) at the bottom. Android draws the app underneath them, so the app keeps out of their way.
+   Capacitor fills in --safe-area-inset-*; the browser's env() is the same on newer phones. Both are 0 on a computer. */
+:root {
+  --sat: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px));
+  --sab: max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
+  --sal: max(var(--safe-area-inset-left, 0px), env(safe-area-inset-left, 0px));
+  --sar: max(var(--safe-area-inset-right, 0px), env(safe-area-inset-right, 0px));
+}
 html, body { height: 100%; margin: 0; }
 html { background: var(--bg); color-scheme: dark; }
 body {
@@ -30,7 +39,14 @@ body {
   flex-direction: column;
   overflow: hidden;
   font-size: 14px;
+  padding: var(--sat) var(--sar) var(--sab) var(--sal);
 }
+/* solid strips under the phone's bars, so the page never scrolls in behind the clock or the buttons */
+/* app.js measures the phone's bars with this (drag autoscroll stops where the bars start). */
+.safe-probe { position: fixed; left: 0; top: 0; width: 0; height: 0; visibility: hidden; pointer-events: none; padding: var(--sat) 0 var(--sab); }
+body::before, body::after { content: ''; position: fixed; left: 0; right: 0; z-index: 60; pointer-events: none; background: var(--bg); }
+body::before { top: 0; height: var(--sat); }
+body::after { bottom: 0; height: var(--sab); }
 .hidden { display: none !important; }
 
 /* The perspective grid "floor" behind everything. */
@@ -161,7 +177,9 @@ button.icon { font-size: 16px; padding: 6px 10px; }
 .log .good { color: var(--ok); }
 
 /* Dialogs */
-dialog { border: 1px solid var(--blue); border-radius: 14px; background: #0f0930; color: var(--text); padding: 0; width: min(560px, 92vw); box-shadow: 0 0 40px rgba(41, 198, 255, 0.35); }
+dialog { border: 1px solid var(--blue); border-radius: 14px; background: #0f0930; color: var(--text); padding: 0; width: min(560px, 92vw); box-shadow: 0 0 40px rgba(41, 198, 255, 0.35);
+  max-height: calc(100vh - var(--sat) - var(--sab) - 24px); max-height: calc(100dvh - var(--sat) - var(--sab) - 24px);
+  top: var(--sat); bottom: var(--sab); }
 dialog::backdrop { background: rgba(4, 2, 14, 0.7); backdrop-filter: blur(3px); }
 .dlg { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
 .dlg h2 { margin: 0; color: var(--blue-hot); }
@@ -201,7 +219,9 @@ menu { display: flex; gap: 8px; justify-content: flex-end; margin: 6px 0 0; padd
   .info-fields { width: 100%; }
   .player-frame { height: 200px; }
   /* the list scrolls with the page on a phone, so the player stays in view at the bottom of the screen */
-  .pane .player { position: sticky; bottom: 8px; z-index: 5; background: #1a0b3a; }
+  .pane .player { position: sticky; bottom: calc(8px + var(--sab)); z-index: 5; background: #1a0b3a; }
+  /* a little room under the last buttons, clear of the navigation bar */
+  body { height: auto; min-height: 100%; padding-bottom: calc(var(--sab) + 12px); }
   .pane .player-video { max-height: 170px; }
   .track .state { display: none; }
 }

@@ -2,6 +2,17 @@
   "appId": "app.lazymixtapemaker.playlisthelper",
   "appName": "LMM Playlist Helper",
   "webDir": "www",
-  "android": { "backgroundColor": "#0a0620" },
-  "plugins": { "CapacitorHttp": { "enabled": false } }
+  "android": {
+    "backgroundColor": "#0a0620"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": false
+    },
+    "SystemBars": {
+      "insetsHandling": "css",
+      "style": "DARK",
+      "initialViewportFitValueHint": "cover"
+    }
+  }
 }

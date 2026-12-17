@@ -742,13 +742,25 @@
     } else if (d.y < r.top) d.ol.insertBefore(d.li, d.ol.firstChild);
     else if (d.y > r.bottom) d.ol.appendChild(d.li);
   }
+  // How much of the screen the phone's status bar and navigation bar cover (see --sat / --sab in styles.css).
+  let safeProbe = null;
+  function safeInsets() {
+    if (!safeProbe) {
+      safeProbe = el('div', 'safe-probe');
+      document.body.appendChild(safeProbe);
+    }
+    const cs = getComputedStyle(safeProbe);
+    return { top: parseFloat(cs.paddingTop) || 0, bottom: parseFloat(cs.paddingBottom) || 0 };
+  }
+
   function dragTick() {
     const d = touchDrag;
     if (!d) return;
     const edge = 90;
+    const safe = safeInsets();   // the edges are where the phone's bars start, not the screen's edges
     const scroller = d.ol.scrollHeight > d.ol.clientHeight + 2 ? d.ol : null;
-    const top = scroller ? Math.max(0, scroller.getBoundingClientRect().top) : 0;
-    const bottom = scroller ? Math.min(window.innerHeight, scroller.getBoundingClientRect().bottom) : window.innerHeight;
+    const top = Math.max(safe.top, scroller ? scroller.getBoundingClientRect().top : 0);
+    const bottom = Math.min(window.innerHeight - safe.bottom, scroller ? scroller.getBoundingClientRect().bottom : Infinity);
     let v = 0;
     if (d.y < top + edge) v = -Math.ceil(((top + edge - d.y) / edge) * 22);
     else if (d.y > bottom - edge) v = Math.ceil(((d.y - (bottom - edge)) / edge) * 22);
@@ -1262,6 +1274,11 @@
     state.settings = (await guard(() => H.getSettings())) || {};
     showOutDir();
     loadDraft();
+    // The phone app tells the log what it's doing in the background (keeping copies of songs).
+    window.addEventListener('helper-note', (e) => { if (e.detail && e.detail.msg) log(e.detail.msg, e.detail.kind); });
+    // Android may close the app while it's in the background, so save the mixtape whenever it's put away.
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveDraft(); });
+    window.addEventListener('pagehide', saveDraft);
     renderTracks();
     checkUpdates();
   }

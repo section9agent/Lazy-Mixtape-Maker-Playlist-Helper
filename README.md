@@ -124,10 +124,18 @@ saved (MP3/FLAC, videos) is set on the computer, which does the downloading. The
 **Open session** on the phone opens a saved `.lmmpack` again, with its songs, so you can keep changing the playlist
 and send it again. It also opens an older `.lmmhelper` file.
 
-Phone songs picked before the app was last closed, and not from a reopened pack, can't be packed (Android doesn't let
-an app reopen a file later without asking again); the log says which. Add them again if you want them in the pack.
-Otherwise the computer looks for them in your **Music folders** (Settings) by artist, title and length: press
-**Find phone songs**. Anything not found can be picked by hand (click "not found") or removed.
+The phone app keeps its own copy of every song you add from the phone and every song in a pack you open, in its
+private storage. So the songs still play, and still go into the next pack, after you switch to another app and come
+back, even if Android closed the app in the meantime, or after you restart the phone. Copies no song on the list
+uses any more are removed the next time the app starts. The copies take up as much room as the songs themselves
+(Settings > Apps > LMM Playlist Helper shows it; clearing the app's storage removes them, and the list too). If a
+copy couldn't be made, for example because the phone is full, the log says so and that song plays only until the app
+is closed. A song whose copy is gone can be added again; otherwise the computer looks for it in your
+**Music folders** (Settings) by artist, title and length: press **Find phone songs**. Anything not found can be picked
+by hand (click "not found") or removed.
+
+The phone app keeps out from under the phone's status bar at the top and its navigation bar at the bottom (both the
+three buttons and the gesture bar), so nothing you need to tap or read sits behind them.
 
 On the phone, move a song by dragging the **⠿** handle on its left, or touch and hold the song and drag. Drag near the
 top or bottom of the screen to scroll the list (it speeds up the longer you hold there); ▲ ▼ move a song one place.

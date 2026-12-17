@@ -1,3 +1,16 @@
+## Lazy Mixtape Maker Playlist Helper 0.6.3
+
+- The phone app no longer runs under the phone's own bars. The top stays clear of the status bar (time, battery,
+  notification icons) and the bottom stays clear of the navigation bar, with the three buttons or the gesture bar,
+  so the back, home and switch-apps buttons aren't in the way of the app's controls. The preview player, the song
+  info box and drag-to-scroll stop at the bars too.
+- Songs keep playing on the phone after you switch to another app and come back. Android sometimes closes an app in
+  the background and starts it again when you return; the app used to lose its hold on the songs then and say they
+  were on the computer. Now it keeps its own copy of each song you add from the phone and each song in a pack you
+  open, so they play, and go into the next pack, after a switch, a restart of the app or a restart of the phone.
+  The copies take as much room as the songs; ones the list doesn't use any more are removed when the app starts.
+- The mixtape is saved whenever the app goes into the background.
+
 ## Lazy Mixtape Maker Playlist Helper 0.6.2
 
 - The desktop's **Save pack** now puts a file in the pack for every song it can, so everything plays on the phone:

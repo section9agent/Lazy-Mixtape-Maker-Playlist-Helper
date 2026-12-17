@@ -1,6 +1,6 @@
 {
   "name": "lmm-playlist-helper-android",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "private": true,
   "description": "Android app for the Lazy Mixtape Maker Playlist Helper: plans mixtapes and sends sessions to the desktop app.",
   "scripts": {
