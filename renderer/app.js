@@ -1022,7 +1022,7 @@
     if (r.downloaded) log(`${r.downloaded} YouTube song${r.downloaded === 1 ? ' was' : 's were'} downloaded for the pack. ${r.downloaded === 1 ? 'It stays' : 'They stay'} in ${r.songsDir}, so saving another pack or building the mixtape folder won't download ${r.downloaded === 1 ? 'it' : 'them'} again.`);
     if (r.failed.length) {
       const why = [...new Set(r.failed.map((f) => f.error))];
-      log(`${r.failed.length} YouTube song${r.failed.length === 1 ? " couldn't be downloaded, so it's" : "s couldn't be downloaded, so they're"} in the pack as ${r.failed.length === 1 ? 'a link' : 'links'} (the phone plays ${r.failed.length === 1 ? 'it' : 'them'} from YouTube when it's online): ${list(r.failed.map((f) => f.title))}. ${why.length === 1 ? `Reason: ${why[0]}` : ''} Save the pack again to retry.`, 'err');
+      log(`${r.failed.length} YouTube song${r.failed.length === 1 ? " couldn't be downloaded, so it's" : "s couldn't be downloaded, so they're"} in the pack as ${r.failed.length === 1 ? 'a link' : 'links'} (the phone plays ${r.failed.length === 1 ? 'it' : 'them'} from YouTube when it's online): ${list(r.failed.map((f) => f.title))}. ${why.length === 1 ? `Reason: ${why[0].replace(/\.?\s*$/, '.')}` : ''} Save the pack again to retry.`, 'err');
     }
     if (r.missing.length) log(`Not found on this computer, so not in the pack: ${list(r.missing)}.`, 'err');
     if (r.left.length) log(`No file on this computer to send for: ${list(r.left)}. They're still listed, but the phone can't play them.`, 'err');
