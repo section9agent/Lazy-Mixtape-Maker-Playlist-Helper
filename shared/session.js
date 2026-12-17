@@ -7,7 +7,8 @@
   else root.HelperSession = api;
 })(typeof self !== 'undefined' ? self : this, function () {
   const FORMAT = 'lmm-playlist-helper-session';
-  const VERSION = 2;    // 2 added edits to a Lazy Mixtape Maker project (`project` and "lmm" songs)
+  const VERSION = 3;    // 2 added edits to a Lazy Mixtape Maker project (`project` and "lmm" songs);
+                        // 3 added song info: your own title / artist, cover pictures and "remove vocals"
   const EXT = '.lmmhelper';
 
   // Where a song comes from:
@@ -23,6 +24,13 @@
   // 'audio' saves just their sound.
   const DEFAULT_SETTINGS = { audioFormat: 'mp3', bitrate: 320, numbered: true, videos: 'video' };
   const KINDS = ['song', 'video'];
+
+  // Song info, the way Lazy Mixtape Maker keeps it (its songinfo.py): a track's `title` / `artist` are yours when
+  // `infoEdited` is set; `cover` is "" for "no cover at all" or the key of a picture in the session's `covers`
+  // (a small JPEG, base64), and no `cover` means "the cover inside the song's file". `noVocals` asks Lazy Mixtape
+  // Maker to play the song without its singer (it needs the song split into stems for that).
+  const COVER_KEY = /^[0-9a-f]{16}$/;
+  const COVER_MAX_B64 = 2 * 1024 * 1024;
 
   let counter = 0;
   function newId() {
@@ -52,6 +60,10 @@
       duration: num(t.duration),
     };
     if (t.file) out.file = str(t.file);   // the song's file name in a built mixtape folder
+    if (t.infoEdited) out.infoEdited = true;
+    if (t.cover === '' || COVER_KEY.test(str(t.cover))) out.cover = str(t.cover);
+    if (t.noVocals) out.noVocals = true;
+    if (/^[0-9a-f]{12}$/.test(str(t.tagged))) out.tagged = str(t.tagged);   // the song info written into `file` (main/tagger.js)
     if (source === 'youtube') {
       out.url = str(t.url);
       out.videoId = str(t.videoId);
@@ -95,7 +107,24 @@
     };
   }
 
-  function create(name, tracks = [], settings = {}, app = {}, project = null) {
+  function hasInfo(t) {
+    return !!(t.infoEdited || t.noVocals || t.cover !== undefined);
+  }
+
+  // Only well-formed pictures that a song uses are kept.
+  function cleanCovers(covers, tracks) {
+    const used = new Set(tracks.map((t) => t.cover).filter(Boolean));
+    const out = {};
+    if (covers && typeof covers === 'object') {
+      for (const k of Object.keys(covers)) {
+        const v = str(covers[k]);
+        if (used.has(k) && COVER_KEY.test(k) && v.length <= COVER_MAX_B64 && /^[A-Za-z0-9+/]+={0,2}$/.test(v)) out[k] = v;
+      }
+    }
+    return out;
+  }
+
+  function create(name, tracks = [], settings = {}, app = {}, project = null, covers = null) {
     const s = {
       format: FORMAT,
       version: 1,
@@ -107,16 +136,24 @@
     };
     const p = cleanProject(project);
     if (p) {
-      s.version = VERSION;   // older helpers can't do project edits, so they say "update the app"
+      // older helpers can't do project edits (version 2) or keep each song's vocals setting (version 3),
+      // so they say "update the app" instead
+      s.version = VERSION;
       s.project = p;
     } else if (s.tracks.some((t) => t.source === 'lmm')) {
       throw new Error('Songs from a Lazy Mixtape Maker project need the project they came from');
+    }
+    if (s.tracks.some(hasInfo)) {
+      s.version = VERSION;   // an older helper would quietly lose the song info, so it says "update the app" instead
+      s.covers = cleanCovers(covers, s.tracks);
+      // a picture that didn't come along means "the file's own cover" rather than a broken link
+      for (const t of s.tracks) if (t.cover && !s.covers[t.cover]) delete t.cover;
     }
     return s;
   }
 
   function serialize(session) {
-    const s = create(session.name, session.tracks, session.settings, session.app, session.project);
+    const s = create(session.name, session.tracks, session.settings, session.app, session.project, session.covers);
     s.created = session.created || s.created;
     s.saved = new Date().toISOString();
     return JSON.stringify(s, null, 2);
@@ -131,11 +168,14 @@
     }
     if (!doc || doc.format !== FORMAT) throw new Error("This isn't a playlist helper session");
     if ((doc.version || 0) > VERSION) throw new Error('This session was saved by a newer version of the helper. Update the app to open it.');
-    const s = create(doc.name, Array.isArray(doc.tracks) ? doc.tracks : [], doc.settings || {}, doc.app || {}, doc.project);
+    const s = create(doc.name, Array.isArray(doc.tracks) ? doc.tracks : [], doc.settings || {}, doc.app || {}, doc.project, doc.covers);
     s.created = doc.created || s.created;
     if (doc.saved) s.saved = doc.saved;
+    // A project edit from before the vocals setting existed says nothing about vocals, so the project's own
+    // setting stays. (Not saved with the session: it only matters while this one is open.)
+    if (s.project && (doc.version || 0) < 3) Object.defineProperty(s, 'keepProjectVocals', { value: true });
     return s;
   }
 
-  return { FORMAT, VERSION, EXT, SOURCES, DEFAULT_SETTINGS, newId, cleanTrack, cleanProject, create, serialize, parse };
+  return { FORMAT, VERSION, EXT, SOURCES, DEFAULT_SETTINGS, COVER_KEY, newId, cleanTrack, cleanProject, hasInfo, cleanCovers, create, serialize, parse };
 });

@@ -11,6 +11,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const names = require('../shared/names');
 const Session = require('../shared/session');
+const tagger = require('./tagger');
 
 function convertToMp3(ffmpeg, src, dest, bitrate = 320, signal) {
   return new Promise((resolve, reject) => {
@@ -128,11 +129,25 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
     onEvent({ type: 'track', index: i, total: tracks.length, label, state: 'working' });
     try {
       const prevT = previous && previous.tracks.find((p) => sameSong(p, t) && p.file === files[i]);
+      const prevAny = previous && previous.tracks.find((p) => sameSong(p, t) && p.file);
+      const wasTagged = (prevAny && prevAny.tagged) || '';
+      const sig = tagger.signature(t);
+      let fresh = true;
+      // A local song whose own info you went back to: copy the original again rather than keep the old tags.
+      if (wasTagged && !sig && t.source === 'local' && fs.existsSync(t.path)) {
+        if (staged.has(keyOf(t))) {
+          fs.rmSync(staged.get(keyOf(t)), { force: true });
+          staged.delete(keyOf(t));
+        }
+        if (fs.existsSync(dest)) fs.rmSync(dest);
+      }
       if (staged.has(keyOf(t))) {
+        fresh = false;
         moveFile(staged.get(keyOf(t)), dest);
         staged.delete(keyOf(t));
         onEvent({ type: 'track', index: i, label, state: 'kept' });
       } else if (fs.existsSync(dest) && fs.statSync(dest).size > 0 && (prevT || t.source !== 'youtube')) {
+        fresh = false;
         onEvent({ type: 'track', index: i, label, state: 'kept' });
       } else if (t.source === 'youtube') {
         const got = await ytdlp.download(t.url, work, {
@@ -162,6 +177,19 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
         else await convertToMp3(ffmpeg, t.path, dest, settings.bitrate, signal);
         onEvent({ type: 'track', index: i, label, state: names.lmmReads(t.path) ? 'copied' : 'converted' });
       }
+      // your song info into the folder's copy of the file
+      t.tagged = wasTagged && !fresh ? wasTagged : '';
+      const want = sig || (wasTagged && !fresh ? 'reset' : '');
+      if (want && want !== t.tagged) {
+        try {
+          await tagger.tag(ffmpeg, dest, sig ? t : { title: t.title, artist: t.artist }, session.covers || {}, signal);
+          t.tagged = sig;
+          onEvent({ type: 'track', index: i, label, state: 'tagged' });
+        } catch (e) {
+          if (signal && signal.aborted) throw new Error('Stopped');
+          onEvent({ type: 'stage', text: `The song info couldn't be written into "${label}": ${e.message}. Lazy Mixtape Maker will show the file's own.` });
+        }
+      }
       done.push({ ...t, file: files[i] });
     } catch (e) {
       if (signal && signal.aborted) throw new Error('Stopped');
@@ -190,7 +218,7 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
 
   const playlistFile = path.join(dir, folderName + '.m3u8');
   fs.writeFileSync(playlistFile, names.m3u8(session.name, done), 'utf8');
-  const out = Session.create(session.name, tracks, settings, session.app);   // tracks now know their kind
+  const out = Session.create(session.name, tracks, settings, session.app, null, session.covers);   // tracks now know their kind
   out.created = session.created || out.created;
   out.tracks = out.tracks.map((t, i) => ({ ...t, file: done.find((d) => d.id === t.id) ? files[i] : '' }));
   fs.writeFileSync(sessionFile, JSON.stringify({ ...out, saved: new Date().toISOString() }, null, 2), 'utf8');

@@ -18,7 +18,8 @@
     settings: {},
     lastBuild: null,     // { dir, playlistFile }
     building: false,
-    project: null,       // the Lazy Mixtape Maker project being edited: { file, name, hash, uids }
+    project: null,       // the Lazy Mixtape Maker project being edited: { file, name, hash, uids, info }
+    covers: {},          // cover pictures chosen in Song info: key -> small JPEG (base64), as Lazy Mixtape Maker keeps them
   };
 
   // ---------- small helpers ----------
@@ -49,7 +50,7 @@
   }
 
   function session() {
-    return { name: state.name || 'Untitled mixtape', created: state.created, tracks: state.tracks, settings: {}, project: state.project };
+    return { name: state.name || 'Untitled mixtape', created: state.created, tracks: state.tracks, settings: {}, project: state.project, covers: state.covers };
   }
 
   function saveDraft() {
@@ -77,6 +78,7 @@
     state.status = {};
     state.lastBuild = null;
     state.project = s.project || null;
+    state.covers = { ...(s.covers || {}) };
     $('mixName').value = state.name;
     showProjectMode();
     renderTracks();
@@ -88,8 +90,15 @@
     return p.tracks.map((t) => S.cleanTrack({ ...t, id: S.newId() }));
   }
 
-  function enterProject(p, tracks) {
-    state.project = { file: p.file, name: p.name, hash: p.hash, uids: p.uids || p.tracks.map((t) => t.uid) };
+  // What a project track's song info is, to tell whether it was changed here.
+  function infoSig(t) {
+    return [t.title, t.artist, t.cover === undefined ? '*' : t.cover, t.noVocals ? 1 : 0].join('\u0001');
+  }
+
+  function enterProject(p, tracks, covers) {
+    state.project = { file: p.file, name: p.name, hash: p.hash, uids: p.uids || p.tracks.map((t) => t.uid),
+      info: Object.fromEntries(p.tracks.map((t) => [t.uid, infoSig(S.cleanTrack({ ...t, id: 'x' }))])) };
+    state.covers = { ...(p.covers || {}), ...(covers || {}) };
     state.name = p.name;
     state.created = new Date().toISOString();
     state.tracks = tracks || projectTracks(p);
@@ -105,6 +114,7 @@
   function leaveProject() {
     state.project = null;
     state.tracks = [];
+    state.covers = {};
     state.name = '';
     state.status = {};
     $('mixName').value = '';
@@ -138,11 +148,14 @@
     const removed = before.filter((u) => !kept.has(u)).length;
     const added = state.tracks.length - keep.length;
     const moved = before.filter((u) => kept.has(u)).join('|') !== keep.join('|');
+    const base = state.project.info || {};
+    const info = state.tracks.filter((t) => t.source === 'lmm' && base[t.uid] !== undefined && base[t.uid] !== infoSig(t)).length;
     const parts = [];
     if (added) parts.push(`${added} song${added === 1 ? '' : 's'} added`);
     if (removed) parts.push(`${removed} song${removed === 1 ? '' : 's'} removed`);
     if (moved) parts.push('order changed');
-    return { added, removed, moved, text: parts.join(' · ') };
+    if (info) parts.push(`song info changed on ${info} song${info === 1 ? '' : 's'}`);
+    return { added, removed, moved, info, text: parts.join(' · ') };
   }
 
   // A session saved on the phone (or earlier here) that edits a project: find the project on this computer,
@@ -163,12 +176,16 @@
     let gone = 0;
     for (const t of s.tracks) {
       if (t.source !== 'lmm') tracks.push({ ...t });
-      else if (now.has(t.uid)) tracks.push(S.cleanTrack({ ...now.get(t.uid), id: t.id }));
-      else gone++;
+      else if (now.has(t.uid)) {
+        // the project as it is now, with the song info planned in the session on top
+        const mine = t.infoEdited ? { infoEdited: true, title: t.title, artist: t.artist, cover: t.cover } : {};
+        const noVocals = s.keepProjectVocals ? !!now.get(t.uid).noVocals : !!t.noVocals;
+        tracks.push(S.cleanTrack({ ...now.get(t.uid), ...mine, noVocals, id: t.id }));
+      } else gone++;
     }
     const newer = p.tracks.filter((t) => !planned.has(t.uid));
     for (const t of newer) tracks.push(S.cleanTrack({ ...t, id: S.newId() }));
-    enterProject(p, tracks);
+    enterProject(p, tracks, s.covers);
     if (gone) log(`${gone} song${gone === 1 ? ' is' : 's are'} no longer in the project, so ${gone === 1 ? 'it was' : 'they were'} left out.`, 'err');
     if (newer.length) log(`${newer.length} song${newer.length === 1 ? ' was' : 's were'} added to the project after this session was made. ${newer.length === 1 ? 'It is' : 'They are'} at the end of the list.`);
     if (!quiet) log(`Opened the planned changes to "${p.name}". Check the list, then press "Save to project".`, 'good');
@@ -203,7 +220,7 @@
     setBuilding(true);
     log(`Saving to "${state.project.name}": ${changes.text}…`);
     try {
-      const res = await H.saveProject({ file: state.project.file, hash: state.project.hash, items: state.tracks });
+      const res = await H.saveProject({ file: state.project.file, hash: state.project.hash, items: state.tracks, covers: state.covers });
       if (!res.backup) {
         log('Nothing has changed yet.');
         return;
@@ -417,6 +434,253 @@
   // ---------- tracklist ----------
   let dragFrom = -1;
 
+
+  // ---------- song info: cover, title, artist, remove vocals (like Lazy Mixtape Maker's own Song info box) ----------
+  function coverUrl(key) {
+    return key && state.covers[key] ? `data:image/jpeg;base64,${state.covers[key]}` : '';
+  }
+
+  function coverThumb(t) {
+    const box = el('span', 'cover-thumb');
+    const src = t.cover ? coverUrl(t.cover) : t.cover === '' ? '' : t.thumbnail || '';
+    if (src) {
+      const img = document.createElement('img');
+      img.src = src;
+      img.alt = '';
+      img.loading = 'lazy';
+      img.onerror = () => img.remove();
+      box.appendChild(img);
+    } else box.textContent = t.cover === '' ? '' : '♪';
+    if (t.cover) box.classList.add('mine');
+    return box;
+  }
+
+  // SHA-1, for the picture's key (the first 16 hex digits, as Lazy Mixtape Maker names them).
+  async function sha1Hex(bytes) {
+    if (window.crypto && crypto.subtle) {
+      try {
+        const h = new Uint8Array(await crypto.subtle.digest('SHA-1', bytes));
+        return Array.from(h, (b) => b.toString(16).padStart(2, '0')).join('');
+      } catch (e) { /* fall through to the plain version */ }
+    }
+    const w = new Uint32Array(80);
+    let [a0, b0, c0, d0, e0] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+    const len = bytes.length;
+    const total = (((len + 8) >> 6) + 1) << 6;
+    const m = new Uint8Array(total);
+    m.set(bytes);
+    m[len] = 0x80;
+    const dv = new DataView(m.buffer);
+    dv.setUint32(total - 4, (len * 8) >>> 0);
+    dv.setUint32(total - 8, Math.floor((len * 8) / 0x100000000));
+    const rol = (x, n) => (x << n) | (x >>> (32 - n));
+    for (let o = 0; o < total; o += 64) {
+      for (let i = 0; i < 16; i++) w[i] = dv.getUint32(o + i * 4);
+      for (let i = 16; i < 80; i++) w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+      let [a, b, c, d, e] = [a0, b0, c0, d0, e0];
+      for (let i = 0; i < 80; i++) {
+        const f = i < 20 ? (b & c) | (~b & d) : i < 40 ? b ^ c ^ d : i < 60 ? (b & c) | (b & d) | (c & d) : b ^ c ^ d;
+        const k = i < 20 ? 0x5a827999 : i < 40 ? 0x6ed9eba1 : i < 60 ? 0x8f1bbcdc : 0xca62c1d6;
+        const t = (rol(a, 5) + f + e + k + w[i]) >>> 0;
+        [e, d, c, b, a] = [d, c, rol(b, 30) >>> 0, a, t];
+      }
+      a0 = (a0 + a) >>> 0; b0 = (b0 + b) >>> 0; c0 = (c0 + c) >>> 0; d0 = (d0 + d) >>> 0; e0 = (e0 + e) >>> 0;
+    }
+    return [a0, b0, c0, d0, e0].map((x) => x.toString(16).padStart(8, '0')).join('');
+  }
+
+  function b64OfBytes(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+
+  // Any picture -> the small JPEG Lazy Mixtape Maker keeps (fits in 600 x 600, quality 88), with its key.
+  function toCover(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, 600 / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const g = c.getContext('2d');
+        g.fillStyle = '#000';
+        g.fillRect(0, 0, c.width, c.height);   // see-through PNGs get a black background, as a JPEG can't be see-through
+        g.drawImage(img, 0, 0, c.width, c.height);
+        c.toBlob(async (blob) => {
+          if (!blob) return reject(new Error('That picture could not be turned into a cover'));
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          resolve({ key: (await sha1Hex(bytes)).slice(0, 16), b64: b64OfBytes(bytes) });
+        }, 'image/jpeg', 0.88);
+      };
+      img.onerror = () => reject(new Error("That file isn't a picture the helper can read"));
+      img.src = src;
+    });
+  }
+
+  const info = { index: -1, cover: undefined, pending: {}, ownCover: null, token: 0 };
+
+  function showInfoCover() {
+    const t = state.tracks[info.index];
+    const img = $('infoCoverImg');
+    const note = $('infoCoverNote');
+    let src = '';
+    let text = '';
+    if (info.cover === '') text = 'No cover';
+    else if (info.cover) src = info.pending[info.cover] ? `data:image/jpeg;base64,${info.pending[info.cover]}` : coverUrl(info.cover);
+    else if (info.ownCover) src = `data:image/jpeg;base64,${info.ownCover}`;
+    else if (t && t.source === 'youtube' && t.thumbnail) {
+      src = t.thumbnail;
+      text = "YouTube's picture";
+    } else text = t && (t.source === 'device' || !isDesktop) ? 'The cover inside the song file' : 'This file has no cover';
+    img.classList.toggle('hidden', !src);
+    if (src) img.src = src;
+    note.textContent = text;
+    $('infoCoverBox').classList.toggle('empty', !src);
+    $('infoNoCover').classList.toggle('active', info.cover === '');
+    $('infoOwnCover').classList.toggle('active', info.cover === undefined);
+  }
+
+  async function openInfo(i) {
+    const t = state.tracks[i];
+    if (!t) return;
+    Object.assign(info, { index: i, cover: t.cover, pending: {}, ownCover: null, token: info.token + 1 });
+    const tok = info.token;
+    $('infoTitle').value = t.title || '';
+    $('infoArtist').value = t.artist || '';
+    $('infoNoVocals').checked = !!t.noVocals;
+    $('infoResults').textContent = '';
+    $('infoFind').disabled = false;
+    $('infoOriginal').textContent = isDesktop
+      ? (state.project ? 'Saved into the Lazy Mixtape Maker project with your other changes.' : 'Written into the song files in the mixtape folder (never into your own files).')
+      : 'Carried to the computer in the song pack, cover pictures included.';
+    showInfoCover();
+    const d = $('infoDlg');
+    d.returnValue = '';
+    d.showModal();
+    if (isDesktop && (t.source === 'local' || t.source === 'lmm')) {
+      const b64 = await H.fileCover(t, state.project && state.project.file).catch(() => null);
+      if (tok === info.token) {
+        info.ownCover = b64;
+        showInfoCover();
+      }
+    }
+  }
+
+  $('infoPick').addEventListener('click', () => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = 'image/*';
+    inp.addEventListener('change', () => guard(async () => {
+      const f = inp.files && inp.files[0];
+      if (!f) return;
+      // read as a data: address (the window's safety rules don't let pictures load from blob: addresses)
+      const url = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result));
+        r.onerror = () => reject(new Error("That picture couldn't be read"));
+        r.readAsDataURL(f);
+      });
+      const c = await toCover(url);
+      info.pending[c.key] = c.b64;
+      info.cover = c.key;
+      showInfoCover();
+    }));
+    inp.click();
+  });
+  $('infoNoCover').addEventListener('click', () => { info.cover = ''; showInfoCover(); });
+  $('infoOwnCover').addEventListener('click', () => { info.cover = undefined; showInfoCover(); });
+
+  $('infoFind').addEventListener('click', (e) => guard(async () => {
+    const t = state.tracks[info.index];
+    const box = $('infoResults');
+    box.textContent = '';
+    box.appendChild(el('p', 'hint', 'Looking it up…'));
+    const tok = info.token;
+    let found;
+    try {
+      found = await H.findSongInfo({ title: $('infoTitle').value, artist: $('infoArtist').value, duration: t ? t.duration : 0 });
+    } catch (err) {
+      if (tok === info.token) box.textContent = '';
+      throw err;
+    }
+    if (tok !== info.token) return;
+    box.textContent = '';
+    if (!found.length) {
+      box.appendChild(el('p', 'hint', 'No matches. Try a shorter title, or fix the artist, and look again.'));
+      return;
+    }
+    box.appendChild(el('p', 'hint', 'Pick the right one. Its title, artist and cover go into the boxes above; nothing is kept until you press Save.'));
+    for (const r of found) {
+      const row = el('div', 'info-match');
+      const pic = el('span', 'cover-thumb');
+      if (r.thumb) {
+        const im = document.createElement('img');
+        im.src = r.thumb;
+        im.alt = '';
+        im.loading = 'lazy';
+        im.onerror = () => im.remove();
+        pic.appendChild(im);
+      }
+      const txt = el('div', 'info');
+      txt.append(el('div', 'title', r.title), el('div', 'sub', [r.artist, r.album, r.year, r.duration ? N.fmtTime(r.duration) : '', r.from].filter(Boolean).join(' · ')));
+      const use = el('button', 'small', 'Use this');
+      use.type = 'button';
+      use.addEventListener('click', () => guard(async () => {
+        $('infoTitle').value = r.title;
+        $('infoArtist').value = r.artist;
+        box.querySelectorAll('.info-match').forEach((x) => x.classList.remove('chosen'));
+        row.classList.add('chosen');
+        if (r.cover) {
+          use.textContent = 'Getting the cover…';
+          try {
+            const im = await H.coverImage(r.cover);
+            const c = await toCover(`data:${im.type || 'image/jpeg'};base64,${im.b64}`);
+            if (tok !== info.token) return;
+            info.pending[c.key] = c.b64;
+            info.cover = c.key;
+            showInfoCover();
+          } finally {
+            use.textContent = 'Use this';
+          }
+        }
+      }, use));
+      row.append(pic, txt, use);
+      box.appendChild(row);
+    }
+  }, e.currentTarget));
+
+  $('infoDlg').addEventListener('close', () => {
+    const d = $('infoDlg');
+    const t = state.tracks[info.index];
+    info.token++;
+    if (d.returnValue !== 'save' || !t) return;
+    const title = $('infoTitle').value.trim() || t.title;   // like Lazy Mixtape Maker: an empty title keeps the old one
+    const artist = $('infoArtist').value.trim();
+    const next = { ...t, noVocals: $('infoNoVocals').checked };
+    if (!next.noVocals) delete next.noVocals;
+    const changed = title !== t.title || artist !== (t.artist || '') || info.cover !== t.cover;
+    if (changed || t.infoEdited) {
+      Object.assign(next, { infoEdited: true, title, artist });
+      if (info.cover === undefined) delete next.cover;
+      else next.cover = info.cover;
+      if (info.cover && info.pending[info.cover]) state.covers[info.cover] = info.pending[info.cover];
+    }
+    state.tracks[info.index] = next;
+    renderTracks();
+    saveDraft();
+  });
+
+  $('btnApplyInfo').addEventListener('click', (e) => guard(async () => {
+    const r = await H.applyInfoToMix(session(), state.lastBuild && state.lastBuild.dir);
+    if (!r) return;
+    const name = r.file.split(/[\\/]/).pop();
+    if (!r.changes) log(`"${name}" already has this song info.`, 'good');
+    else log(`Put the song info into "${name}" (${r.matched} song${r.matched === 1 ? '' : 's'} matched). The old version is in ${r.backup.split(/[\\/]/).pop()}. Open it again in Lazy Mixtape Maker to see it.`, 'good');
+    if (r.missing.length) log(`Not in that mix, so left out: ${r.missing.join(', ')}.`, 'err');
+  }, e.currentTarget));
+
   function renderTracks() {
     const ol = $('tracklist');
     ol.textContent = '';
@@ -431,7 +695,10 @@
       const info = el('div', 'info');
       const isVid = t.kind === 'video' || N.isVideo(t.path || t.filename || '');
       info.append(el('div', 'title', t.title || t.filename || '(no title)'),
-        el('div', 'sub', [N.cleanArtist(t.artist) || t.filename || '', isVid ? 'video' : ''].filter(Boolean).join(' · ')));
+        el('div', 'sub', [N.cleanArtist(t.artist) || t.filename || '', isVid ? 'video' : '', t.noVocals ? 'no vocals' : ''].filter(Boolean).join(' · ')));
+      const edit = el('button', 'edit' + (S.hasInfo(t) ? ' on' : ''), '✎');
+      edit.title = 'Song info: cover, title, artist, remove vocals';
+      edit.addEventListener('click', () => openInfo(i));
       const rm = el('button', 'remove', '✕');
       rm.title = t.source === 'lmm' ? 'Take this song out of the mix' : 'Remove from the mixtape';
       rm.addEventListener('click', () => {
@@ -474,7 +741,7 @@
         handle.append(up, down);
       }
       li.append(handle, el('span', 'num', String(i + 1).padStart(2, '0')), el('span', 'badge ' + t.source, badgeText),
-        playButton(t), info, el('span', 'dur', t.duration ? N.fmtTime(t.duration) : ''), stEl, rm);
+        playButton(t), coverThumb(t), info, el('span', 'dur', t.duration ? N.fmtTime(t.duration) : ''), stEl, edit, rm);
 
       li.addEventListener('dragstart', (e) => {
         dragFrom = i;
@@ -508,6 +775,8 @@
     $('emptyTape').classList.toggle('hidden', state.tracks.length > 0);
     $('tapeStats').textContent = `${state.tracks.length} song${state.tracks.length === 1 ? '' : 's'} · ${N.fmtTime(total)}`;
     $('btnMatch').classList.toggle('hidden', !isDesktop || !state.tracks.some((t) => t.source === 'device'));
+    $('btnApplyInfo').classList.toggle('hidden', !isDesktop || !!state.project || !state.tracks.some(S.hasInfo)
+      || !(state.lastBuild || state.tracks.some((t) => t.file)));
   }
 
   $('btnClear').addEventListener('click', () => {
@@ -668,7 +937,7 @@
       if (!t) return;
       if (ev.type === 'progress') state.status[t.id] = { cls: 'busy', text: `${Math.round(ev.pct)}%` };
       else if (ev.type === 'track') {
-        const map = { working: ['busy', '…'], kept: ['ok', 'ready'], downloaded: ['ok', 'downloaded'], copied: ['ok', 'copied'], converted: ['ok', 'converted'], analysing: ['busy', 'analysing'], added: ['ok', 'added'], failed: ['bad', 'failed'] };
+        const map = { tagged: ['ok', 'info added'], working: ['busy', '…'], kept: ['ok', 'ready'], downloaded: ['ok', 'downloaded'], copied: ['ok', 'copied'], converted: ['ok', 'converted'], analysing: ['busy', 'analysing'], added: ['ok', 'added'], failed: ['bad', 'failed'] };
         const [cls, text] = map[ev.state] || ['', ev.state];
         state.status[t.id] = { cls, text };
         if (ev.state === 'failed') log(`${ev.label}: ${ev.error}`, 'err');
@@ -696,6 +965,7 @@
     try {
       const res = await H.build(session());
       state.lastBuild = res;
+      $('btnApplyInfo').classList.toggle('hidden', !state.tracks.some(S.hasInfo));
       $('btnShowFolder').classList.remove('hidden');
       $('btnOpenLmm').classList.remove('hidden');
       if (res.failed.length) log(`Done with problems: ${res.done} songs ready, ${res.failed.length} failed. Press Build again to retry the failed ones.`, 'err');

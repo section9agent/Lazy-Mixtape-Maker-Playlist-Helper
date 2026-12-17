@@ -43,7 +43,12 @@ test('puts back song locations and fields an older Lazy Mixtape Maker dropped', 
 test('helper sessions can carry a planned project edit', () => {
   const s = S.parse(S.serialize({ name: 'Mix', tracks: [{ source: 'lmm', uid: 'u1', songId: 's1', title: 'A' }],
     project: { file: 'Mix.lmm', name: 'Mix', uids: ['u1', 'u2'] } }));
-  assert.strictEqual(s.version, 2);
+  assert.strictEqual(s.version, 3);   // project edits now carry each song's vocals setting
+  assert.strictEqual(s.keepProjectVocals, undefined);
+  // one from an older helper says nothing about vocals, so the project's own setting stays
+  const old = S.parse(JSON.stringify({ format: S.FORMAT, version: 2, name: 'Mix', tracks: [{ source: 'lmm', uid: 'u1', songId: 's1', title: 'A' }], project: { file: 'Mix.lmm', name: 'Mix', uids: ['u1'] } }));
+  assert.strictEqual(old.keepProjectVocals, true);
+  assert.ok(!S.serialize(old).includes('keepProjectVocals'));
   assert.deepStrictEqual(s.project.uids, ['u1', 'u2']);
   assert.strictEqual(s.tracks[0].uid, 'u1');
   assert.throws(() => S.create('x', [{ source: 'lmm', uid: 'u1' }]), /need the project/);
@@ -145,6 +150,82 @@ test('save: refuses a project that changed since it was opened, and phone songs 
   await assert.rejects(pe.save({ file, items: items(file, ['u1']), runLmm: fakeLmm([]) }), /at least two songs/);
 });
 
+// ---------------------------------------------------------------- song info
+const JPEG_B64 = '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AN//Z';
+const KEY = '0123456789abcdef';
+
+test('project summary shows LMM\'s own song info, and applySongInfo writes it back the same way', () => {
+  const doc = { songs: [{ id: 's0', title: 'A', artist: 'X' }, { id: 's1', title: 'B', artist: 'Y' }, { id: 's2', title: 'C', artist: '' }],
+    plan: { tracks: [{ uid: 'u0', song_id: 's0', no_vocals: true }, { uid: 'u1', song_id: 's1' }, { uid: 'u2', song_id: 's2' }] },
+    extra: { song_info: { s0: { cover: KEY }, s1: { cover: '' } }, covers: { [KEY]: JPEG_B64, ffffffffffffffff: 'AAAA' } } };
+  const sum = LP.summarize(doc);
+  assert.deepStrictEqual(sum.tracks.map((t) => [t.cover, t.noVocals]), [[KEY, true], ['', undefined], [undefined, undefined]]);
+  assert.deepStrictEqual(sum.covers, { [KEY]: JPEG_B64 });
+  const k2 = 'aaaaaaaaaaaaaaaa';
+  const n = LP.applySongInfo(doc, [
+    { songId: 's0', uid: 'u0', noVocals: false, infoEdited: true, title: 'A2', artist: 'X', cover: undefined },   // back to the file's own
+    { songId: 's1', noVocals: true, infoEdited: true, title: '', artist: 'Y2', cover: k2 },   // empty title is ignored
+    { songId: 's2', infoEdited: true, title: 'C', artist: '', cover: '' },
+    { songId: 'nope', infoEdited: true, title: 'Z' },
+  ], { [k2]: JPEG_B64 });
+  assert.strictEqual(n, 7);
+  assert.deepStrictEqual(doc.songs.map((s) => [s.title, s.artist]), [['A2', 'X'], ['B', 'Y2'], ['C', '']]);
+  assert.deepStrictEqual(doc.extra.song_info, { s1: { cover: k2 }, s2: { cover: '' } });
+  assert.deepStrictEqual(doc.extra.covers, { [k2]: JPEG_B64 });   // pictures nothing uses are gone, like LMM's prune()
+  assert.deepStrictEqual(doc.plan.tracks.map((t) => !!t.no_vocals), [false, true, false]);
+  assert.strictEqual(LP.applySongInfo(doc, [{ songId: 's1', infoEdited: true, title: 'B', artist: 'Y2', cover: 'not-a-key' }], {}), 1, 'a broken cover means the file\'s own');
+});
+
+test('helper sessions carry song info and only the pictures that are used', () => {
+  const s = S.parse(S.serialize({ name: 'Mix', covers: { [KEY]: JPEG_B64, aaaaaaaaaaaaaaaa: JPEG_B64, bbbbbbbbbbbbbbbb: 'not base64!' }, tracks: [
+    { source: 'local', path: '/m/a.mp3', title: 'Mine', artist: 'Me', infoEdited: true, cover: KEY, noVocals: true },
+    { source: 'local', path: '/m/b.mp3', cover: 'bbbbbbbbbbbbbbbb' },
+    { source: 'local', path: '/m/c.mp3' }] }));
+  assert.strictEqual(s.version, 3);
+  assert.deepStrictEqual(Object.keys(s.covers), [KEY]);
+  assert.deepStrictEqual([s.tracks[0].infoEdited, s.tracks[0].cover, s.tracks[0].noVocals], [true, KEY, true]);
+  assert.strictEqual(s.tracks[1].cover, undefined, 'a picture that is missing falls back to the file\'s own');
+  assert.ok(!S.hasInfo(s.tracks[2]));
+  assert.strictEqual(S.parse(S.serialize({ name: 'Plain', tracks: [{ source: 'local', path: '/m/c.mp3' }] })).version, 1);
+});
+
+test('save: song info alone is written without running Lazy Mixtape Maker; with other changes it lands after the re-plan', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmmp-'));
+  const file = project(dir);
+  const log = [];
+  const list = items(file, ['u0', 'u1', 'u2', 'u3']);
+  list[1] = { ...list[1], infoEdited: true, title: 'Better Name', artist: 'Someone', cover: KEY };
+  list[2] = { ...list[2], noVocals: true };
+  const res = await pe.save({ file, items: list, covers: { [KEY]: JPEG_B64 }, runLmm: fakeLmm(log) });
+  assert.deepStrictEqual(log, [], 'LMM is not needed for song info');
+  assert.deepStrictEqual([res.added, res.removed, res.moved, res.info], [0, 0, false, 4]);
+  assert.ok(fs.existsSync(res.backup));
+  let doc = LP.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepStrictEqual([doc.songs[1].title, doc.songs[1].artist], ['Better Name', 'Someone']);
+  assert.deepStrictEqual(doc.extra.song_info, { s1: { cover: KEY } });
+  assert.strictEqual(doc.extra.covers[KEY], JPEG_B64);
+  assert.strictEqual(doc.extra.video.assignments.u1, 'x', 'other settings stay');
+  assert.deepStrictEqual(doc.plan.tracks.map((t) => !!t.no_vocals), [false, false, true, false]);
+  assert.deepStrictEqual(res.project.tracks[1].cover, KEY);
+  assert.strictEqual((await pe.save({ file, items: res.project.tracks.map((t) => S.cleanTrack({ ...t, id: t.uid })), covers: res.project.covers, runLmm: fakeLmm(log) })).backup, null, 'the same again changes nothing');
+
+  // a new song with its own info and vocals off, and a reorder
+  const song = path.join(dir, 'x.mp3');
+  fs.writeFileSync(song, 'x');
+  const fresh = S.cleanTrack({ id: 'k', source: 'local', path: song, title: 'Fresh', artist: 'New', infoEdited: true, cover: '', noVocals: true });
+  const now = items(file, ['u3', 'u1', 'u2', 'u0']);
+  await pe.save({ file, items: [...now, fresh], covers: {}, runLmm: fakeLmm(log) });
+  assert.deepStrictEqual(log, [`add ${path.join(dir, 'songs', 'x.mp3')}`, 'replan']);
+  doc = LP.parse(fs.readFileSync(file, 'utf8'));
+  const nt = doc.plan.tracks[4];
+  assert.strictEqual(nt.no_vocals, true);
+  const ns = doc.songs.find((x) => x.id === nt.song_id);
+  assert.deepStrictEqual([ns.title, ns.artist], ['Fresh', 'New']);
+  assert.deepStrictEqual(doc.extra.song_info[nt.song_id], { cover: '' });
+  assert.deepStrictEqual(doc.extra.song_info.s1, { cover: KEY }, 'the earlier cover stays');
+  assert.strictEqual(doc.plan.tracks.find((t) => t.uid === 'u2').no_vocals, true);
+});
+
 // ---------------------------------------------------------------- against Lazy Mixtape Maker's real code
 // Runs when LMM_SRC points to the lazy-mixtape-maker source (see test/lmm-real/README.md).
 const REAL = path.join(__dirname, 'lmm-real');
@@ -203,4 +284,51 @@ test('real Lazy Mixtape Maker: hand edits stay, and the mix is what LMM makes it
   assert.strictEqual(chk.code, 0, chk.err + chk.out);
   assert.match(chk.out, /OK/);
   assert.match(fs.readFileSync(file, 'utf8'), /NaN/, 'NaN written back the way Python wrote it');
+});
+
+test('real Lazy Mixtape Maker: reads the song info the helper wrote', { skip: !lmmSrc && 'LMM_SRC not set' }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lmmreal-'));
+  const file = execFileSync(python, [path.join(REAL, 'make_session.py'), root], { env: { ...process.env, LMM_SRC: lmmSrc } }).toString().trim();
+  const { doc } = pe.readProject(file);
+  const t = LP.summarize(doc).tracks.map((x) => S.cleanTrack({ ...x, id: x.uid }));
+  // a real 600x600 JPEG made the way the window makes them
+  const jpg = execFileSync(python, ['-c', 'import io,base64,sys\nfrom PIL import Image\nb=io.BytesIO()\nImage.new("RGB",(600,600),(30,60,200)).save(b,"JPEG",quality=88)\nsys.stdout.write(base64.b64encode(b.getvalue()).decode())']).toString();
+  const key = require('crypto').createHash('sha1').update(Buffer.from(jpg, 'base64')).digest('hex').slice(0, 16);
+  t[0] = { ...t[0], infoEdited: true, title: 'Neon Title', artist: 'Grid Artist', cover: key };
+  t[1] = { ...t[1], infoEdited: true, title: t[1].title, artist: t[1].artist, cover: '' };
+  t[2] = { ...t[2], noVocals: true };
+  const res = await pe.save({ file, items: t, covers: { [key]: jpg }, runLmm: async () => { throw new Error('not needed'); } });
+  assert.ok(res.info >= 4);
+  const want = {
+    [t[0].songId]: { title: 'Neon Title', artist: 'Grid Artist', cover: 'picture', no_vocals: !!t[0].noVocals },
+    [t[1].songId]: { title: t[1].title, artist: t[1].artist, cover: '', no_vocals: !!t[1].noVocals },
+    [t[2].songId]: { title: t[2].title, artist: t[2].artist, cover: null, no_vocals: true },
+  };
+  const wf = path.join(root, 'expect.json');
+  fs.writeFileSync(wf, JSON.stringify(want));
+  const chk = await runPy([path.join(REAL, 'check_info.py'), file, wf]);
+  assert.strictEqual(chk.code, 0, chk.err + chk.out);
+  assert.match(chk.out, /OK/);
+});
+
+test('song info goes into a mix saved in Lazy Mixtape Maker from a built folder, matched by file name', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmmp-'));
+  const file = project(dir, 3, '');
+  const tracks = [
+    S.cleanTrack({ id: 'a', source: 'local', path: '/x/a.mp3', title: 'Named Right', artist: 'Me', infoEdited: true, cover: KEY, noVocals: true }),
+    S.cleanTrack({ id: 'b', source: 'local', path: '/x/b.mp3', title: 'B' }),
+    S.cleanTrack({ id: 'c', source: 'local', path: '/x/c.mp3', title: 'Not Here', infoEdited: true }),
+  ];
+  tracks[0].file = 'S0.MP3';   // file names compared without caring about upper/lower case
+  tracks[1].file = 's1.mp3';
+  tracks[2].file = 'gone.mp3';
+  const r = pe.applyToMix({ file, tracks, covers: { [KEY]: JPEG_B64 } });
+  assert.deepStrictEqual([r.matched, r.missing, r.changes], [2, ['Not Here'], 4]);
+  assert.ok(fs.existsSync(r.backup));
+  const doc = LP.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepStrictEqual([doc.songs[0].title, doc.songs[0].artist], ['Named Right', 'Me']);
+  assert.deepStrictEqual(doc.extra.song_info, { s0: { cover: KEY } });
+  assert.strictEqual(doc.plan.tracks[0].no_vocals, true);
+  assert.strictEqual(pe.applyToMix({ file, tracks, covers: { [KEY]: JPEG_B64 } }).backup, null, 'already there: nothing written');
+  assert.throws(() => pe.applyToMix({ file, tracks: [tracks[2]] }), /None of this mixtape's songs/);
 });

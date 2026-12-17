@@ -150,3 +150,45 @@ out.close()`, file, re]);
   const again = await Pack.unpackLazy(new Blob([fs.readFileSync(re)]));
   assert.ok(Buffer.from(await again.songs.get(t.packed).arrayBuffer()).equals(songA));
 });
+
+test('song info and cover pictures travel in the pack, on both apps', async () => {
+  const dir = tmpdir();
+  const pic = execFileSync(require('ffmpeg-static'), ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=0x2266ff:s=600x600', '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'mjpeg', '-']);
+  const key = require('crypto').createHash('sha1').update(pic).digest('hex').slice(0, 16);
+  const song = bytes(4000, 3);
+  const map = new Map([[Pack.key({ filename: 'Phone - Song.mp3', size: song.length }), new Blob([song])]]);
+  const session = Session.create('Info Mix', [
+    { source: 'device', filename: 'Phone - Song.mp3', size: song.length, title: 'My Title', artist: 'My Artist', infoEdited: true, cover: key, noVocals: true },
+    { source: 'youtube', videoId: 'dQw4w9WgXcQ', title: 'No Cover Please', infoEdited: true, cover: '' },
+  ], {}, {}, null, { [key]: pic.toString('base64') });
+  const res = await Pack.pack(session, map, Session);
+  const file = path.join(dir, 'Info Mix.lmmpack');
+  fs.writeFileSync(file, Buffer.from(await res.blob.arrayBuffer()));
+  const names = execFileSync('python3', ['-c', 'import sys,zipfile;print("\\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))', file]).toString().trim().split('\n');
+  assert.deepStrictEqual(names, ['session.lmmhelper', `covers/${key}.jpg`, 'songs/01 - Phone - Song.mp3']);
+
+  // the desktop unpacks it: the song becomes a local song and keeps its info
+  const got = await songPack.open(file);
+  const [a, b] = got.session.tracks;
+  assert.deepStrictEqual([a.source, a.title, a.artist, a.infoEdited, a.cover, a.noVocals], ['local', 'My Title', 'My Artist', true, key, true]);
+  assert.deepStrictEqual([b.cover, b.infoEdited], ['', true]);
+  assert.ok(Buffer.from(got.session.covers[key], 'base64').equals(pic));
+
+  // the phone opens it again
+  const lazy = await Pack.unpackLazy(new Blob([fs.readFileSync(file)]));
+  assert.ok(Buffer.from(lazy.covers.get(key)).equals(pic));
+  assert.strictEqual(Session.parse(lazy.text).tracks[0].cover, key);
+
+  // a session that lost its copy of the picture gets it back from covers/
+  const stripped = path.join(dir, 'stripped.lmmpack');
+  execFileSync('python3', ['-c', `import sys,zipfile,json
+src=zipfile.ZipFile(sys.argv[1]); out=zipfile.ZipFile(sys.argv[2],'w')
+for n in src.namelist():
+    d=src.read(n)
+    if n=='session.lmmhelper':
+        j=json.loads(d); j['covers']={}; d=json.dumps(j).encode()
+    out.writestr(n,d)
+out.close()`, file, stripped]);
+  assert.strictEqual((await songPack.open(stripped, { dir: path.join(dir, 's2') })).session.tracks[0].cover, key);
+  assert.strictEqual(Session.parse((await Pack.unpackLazy(new Blob([fs.readFileSync(stripped)]))).text).tracks[0].cover, key);
+});

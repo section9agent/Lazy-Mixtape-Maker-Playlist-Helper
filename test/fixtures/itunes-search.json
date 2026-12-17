@@ -1,0 +1,5 @@
+{"resultCount":3,"results":[
+{"wrapperType":"track","kind":"song","artistName":"Neon Harbor","collectionName":"Midnight Grid","trackName":"Chrome Sunset","releaseDate":"1986-06-01T07:00:00Z","trackTimeMillis":245000,"artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Music/v4/aa/bb/cc/source/100x100bb.jpg","artworkUrl60":"https://is1-ssl.mzstatic.com/image/thumb/Music/v4/aa/bb/cc/source/60x60bb.jpg"},
+{"wrapperType":"track","kind":"song","artistName":"Neon Harbor","collectionName":"Chrome Sunset (Remixes)","trackName":"Chrome Sunset (Extended Mix)","releaseDate":"1987-01-01T08:00:00Z","trackTimeMillis":402000,"artworkUrl100":"https://is2-ssl.mzstatic.com/image/thumb/Music/v4/dd/ee/ff/source/100x100bb.jpg"},
+{"wrapperType":"audiobook","kind":"book","artistName":"Someone","trackName":"Not a song"}
+]}

@@ -6,6 +6,8 @@ const { Binaries } = require('./binaries');
 const { YtDlp } = require('./ytdlp');
 const { Library, readTags, localTrack, listMusic, setFfmpeg } = require('./library');
 const web = require('./web');
+const coverFile = require('./coverfile');
+const SongInfo = require('../shared/songinfo');
 const preview = require('./preview');
 const Spotify = require('../shared/spotify');
 const YtMusic = require('../shared/ytmusic');
@@ -153,6 +155,10 @@ app.whenReady().then(() => {
 
   // ---- previews ----
   let previewing = null;
+  // Song info: the cover inside a song's own file, a search of the music catalogues, and a found cover picture.
+  handle('info:fileCover', async ({ track, projectFile } = {}) => coverFile.get(track, { ffmpeg: bins.ffmpeg(), projectFile }));
+  handle('info:search', async (track) => SongInfo.search(track || {}, (u) => web.getJson(u)));
+  handle('info:image', async (url) => web.getImage(String(url || ''), { allowed: SongInfo.imageAllowed }));
   handle('preview:get', async ({ track, projectFile } = {}) => {
     if (previewing) previewing.abort();
     const ctl = new AbortController();
@@ -312,9 +318,10 @@ app.whenReady().then(() => {
     const { doc, hash } = projectEdit.readProject(file);
     return { file, hash, uids: LP.uids(doc), ...LP.summarize(doc) };
   });
-  handle('project:save', async ({ file, hash, items }) => {
+  handle('project:save', async ({ file, hash, items, covers }) => {
     if (building) throw new Error('The helper is busy with another job');
-    const lmmPath = needLmm();
+    // (only needed when songs are added, removed or moved; song info alone is written by the helper)
+    let lmmPath = null;
     const s = loadSettings();
     building = new AbortController();
     try {
@@ -322,7 +329,8 @@ app.whenReady().then(() => {
         file,
         expectHash: hash,
         items: items.map((t) => Session.cleanTrack(t)),
-        runLmm: (args, o) => lmm.runCli(lmmPath, args, o),
+        covers: Session.cleanCovers(covers, items),
+        runLmm: (args, o) => lmm.runCli(lmmPath || (lmmPath = needLmm()), args, o),
         ytdlp,
         ffmpeg: bins.ffmpeg(),
         bitrate: s.bitrate,
@@ -334,6 +342,31 @@ app.whenReady().then(() => {
     } finally {
       building = null;
     }
+  });
+  // Song info into a mix saved in Lazy Mixtape Maker from a built mixtape folder.
+  handle('mix:applyInfo', async ({ session, dir }) => {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Pick the mix you saved in Lazy Mixtape Maker',
+      defaultPath: dir || loadSettings().outputDir || app.getPath('music'),
+      properties: ['openFile'],
+      filters: [{ name: 'Lazy Mixtape Maker project', extensions: ['lmm'] }],
+    });
+    if (r.canceled) return null;
+    const file = r.filePaths[0];
+    // the file names come from the mixtape folder's own session (written by the last build)
+    // (the mix may be saved somewhere else, so the folders its songs are in are tried too)
+    const { doc } = projectEdit.readProject(file);
+    const songDirs = doc.songs.map((x) => x.relpath && path.dirname(path.resolve(path.dirname(file), String(x.relpath)))).filter(Boolean);
+    let built = null;
+    for (const folder of [...new Set([dir, path.dirname(file), ...songDirs].filter(Boolean))]) {
+      const own = fs.existsSync(folder) ? fs.readdirSync(folder).find((f) => f.toLowerCase().endsWith(Session.EXT)) : null;
+      if (!own) continue;
+      try { built = Session.parse(fs.readFileSync(path.join(folder, own), 'utf8')); break; } catch (e) { /* try the next */ }
+    }
+    const fileOf = new Map((built ? built.tracks : []).map((t) => [t.id, t.file]));
+    const tracks = session.tracks.map((t) => ({ ...Session.cleanTrack(t), file: fileOf.get(t.id) || t.file || '' }));
+    if (!tracks.some((t) => t.file)) throw new Error('Build the mixtape folder first, open it in Lazy Mixtape Maker and save the mix there; then pick that saved mix.');
+    return { file, ...projectEdit.applyToMix({ file, tracks, covers: Session.cleanCovers(session.covers, tracks) }) };
   });
   handle('lmm:openProject', (file) => {
     const p = needLmm();

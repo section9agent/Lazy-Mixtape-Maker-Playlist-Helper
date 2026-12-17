@@ -149,8 +149,22 @@ async function open(file, { dir, onEvent } = {}) {
   const sessEntry = entries.find((e) => e.name === Pack.SESSION_ENTRY)
     || entries.find((e) => /(^|\/)[^/]+\.lmmhelper$/i.test(e.name));
   if (!sessEntry) throw new Error("This zip file has no playlist helper session in it, so it isn't a song pack from the phone");
-  const session = Session.parse(await readText(file, sessEntry));
   const prefix = sessEntry.name.includes('/') ? sessEntry.name.slice(0, sessEntry.name.lastIndexOf('/') + 1) : '';
+  // cover pictures from covers/ fill in any the session itself lacks
+  const covers = new Map();
+  for (const e of entries) {
+    const m = Pack.COVER_ENTRY.exec(e.name.startsWith(prefix) ? e.name.slice(prefix.length) : e.name);
+    if (!m || e.usize > 2 * 1024 * 1024) continue;
+    try {
+      const chunks = [];
+      for await (const c of entryStream(file, e)) chunks.push(c);
+      const b = Buffer.concat(chunks);
+      if (b.length === e.usize && Pack.crcUpdate(0, b) === e.crc) covers.set(m[1], b);
+    } catch (err) {
+      // a damaged picture just means that song shows its file's own cover
+    }
+  }
+  const session = Session.parse(Pack.mergeCovers(await readText(file, sessEntry), covers));
   const byName = new Map(entries.map((e) => [e.name, e]));
   dir = dir || songsDirFor(file);
 
@@ -207,9 +221,10 @@ async function open(file, { dir, onEvent } = {}) {
     tracks.push({
       id: t.id, source: 'local', title: t.title, artist: t.artist, album: t.album, duration: t.duration,
       path: dest, filename: base, size: entry.usize, fromPack: true,
+      infoEdited: t.infoEdited, cover: t.cover, noVocals: t.noVocals,   // your song info comes along
     });
   }
-  const out = Session.create(session.name, tracks, session.settings, session.app, session.project);
+  const out = Session.create(session.name, tracks, session.settings, session.app, session.project, session.covers);
   out.created = session.created;
   return {
     session: out,

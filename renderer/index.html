@@ -99,6 +99,7 @@
       <button id="btnShowFolder" class="hidden">Show folder</button>
       <button id="btnOpenLmm" class="hidden neon-pink">Open in Lazy Mixtape Maker</button>
       <button id="btnOpenProject" class="hidden neon-pink">Open the project in Lazy Mixtape Maker</button>
+      <button id="btnApplyInfo" class="hidden" title="After you open the mixtape in Lazy Mixtape Maker and save the mix there, this puts your covers, titles and &quot;remove vocals&quot; choices into that saved mix">Put song info into a saved mix…</button>
     </div>
     <div id="log" class="log" aria-live="polite"></div>
   </footer>
@@ -142,10 +143,43 @@
       <p id="projectChanges" class="changes"></p>
       <p>Lazy Mixtape Maker plans a mix around its songs, so it re-plans the parts it chose by itself: tempos, blends and AI effects, mostly next to the songs you added, removed or moved. The mix will sound different there when you open the project again.</p>
       <p>Your own changes on the other songs stay as they were: start and end points you set, transitions you picked between songs that are still next to each other, effects you added, "no vocals", video settings and covers.</p>
+      <p class="hint">Song info you set here (titles, artists, covers, "remove vocals") is written in as well. When only song info changed, nothing gets re-planned.</p>
       <p class="hint">New songs are analysed by Lazy Mixtape Maker first, which takes a little while per song. A copy of the project as it is now is saved beside it (<span id="projectBackup"></span>). Close this project in Lazy Mixtape Maker first, or it could save over these changes.</p>
       <menu>
         <button value="cancel" class="ghost">Cancel</button>
         <button value="save" class="neon">Save changes</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="infoDlg">
+    <form method="dialog" class="dlg info">
+      <h2>Song info</h2>
+      <div class="info-grid">
+        <div class="info-cover">
+          <div id="infoCoverBox" class="cover-box"><img id="infoCoverImg" alt=""><span id="infoCoverNote"></span></div>
+          <div class="cover-buttons">
+            <button type="button" id="infoPick" class="small">Choose picture</button>
+            <button type="button" id="infoNoCover" class="small ghost">No cover</button>
+            <button type="button" id="infoOwnCover" class="small ghost">Use the file's own</button>
+          </div>
+        </div>
+        <div class="info-fields">
+          <label class="field">Title <input id="infoTitle" type="text" maxlength="200"></label>
+          <label class="field">Artist <input id="infoArtist" type="text" maxlength="200"></label>
+          <label class="check"><input id="infoNoVocals" type="checkbox"> Remove vocals</label>
+          <p class="hint">Lazy Mixtape Maker plays the song without its singer. It needs the song split into parts for that (the Stems download in Lazy Mixtape Maker), and does the split the first time it plays it.</p>
+          <p id="infoOriginal" class="hint"></p>
+        </div>
+      </div>
+      <div class="info-find">
+        <button type="button" id="infoFind" class="neon">Find info online</button>
+        <span id="infoFindNote" class="hint">Looks the song up in Apple Music's and Deezer's catalogues. Nothing changes until you pick a match and press Save.</span>
+      </div>
+      <div id="infoResults" class="info-results"></div>
+      <menu>
+        <button value="cancel" class="ghost">Cancel</button>
+        <button value="save" id="infoSave" class="neon">Save</button>
       </menu>
     </form>
   </dialog>
@@ -177,6 +211,7 @@
         <li>FFmpeg (GPL/LGPL) via ffmpeg-static: MP3 and FLAC conversion, video merging and cover art</li>
         <li>music-metadata (MIT): reads song tags</li>
         <li>Capacitor (MIT): the Android app</li>
+        <li>Song info search uses the public Apple Music (iTunes) and Deezer catalogues</li>
       </ul>
       <menu>
         <button type="button" id="btnDonate" class="neon-pink">♥ Donate with PayPal</button>
@@ -190,6 +225,7 @@
   <script src="../shared/session.js"></script>
   <script src="../shared/ytmusic.js"></script>
   <script src="../shared/spotify.js"></script>
+  <script src="../shared/songinfo.js"></script>
   <script src="../shared/lmmproject.js"></script>
   <script src="../shared/songpack.js"></script>
   <script src="../shared/duplicates.js"></script>

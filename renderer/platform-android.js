@@ -10,6 +10,7 @@
   const N = window.HelperNames;
   const Pack = window.HelperSongPack;
   const Sp = window.HelperSpotify;
+  const SI = window.HelperSongInfo;
   // The song files picked since the app opened, so "Send to desktop" can pack them (see shared/songpack.js).
   const picked = new Map();
   const SETTINGS_KEY = 'lmmh-settings';
@@ -280,6 +281,33 @@
     return { type: 'session', session: S.parse(text) };
   }
 
+  // Song info: the music catalogues' answers, and a found cover picture (only from their picture servers).
+  async function getJson(url) {
+    if (P.CapacitorHttp) {
+      const r = await P.CapacitorHttp.get({ url, responseType: 'json' });
+      if (r.status < 200 || r.status >= 300) throw new Error(`${new URL(url).hostname} answered ${r.status}`);
+      return typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    }
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`${new URL(url).hostname} answered ${r.status}`);
+    return r.json();
+  }
+
+  async function coverImage(url) {
+    if (!SI.imageAllowed(url)) throw new Error('The helper only downloads cover pictures from the music catalogues it searches');
+    if (P.CapacitorHttp) {
+      const r = await P.CapacitorHttp.get({ url, responseType: 'blob' });
+      if (r.status < 200 || r.status >= 300) throw new Error(`${new URL(url).hostname} answered ${r.status}`);
+      if (r.url && !SI.imageAllowed(r.url)) throw new Error('The cover picture moved somewhere the helper doesn\'t download from');
+      const type = String((r.headers && (r.headers['Content-Type'] || r.headers['content-type'])) || 'image/jpeg').split(';')[0];
+      return { b64: String(r.data || '').replace(/^data:[^,]*,/, ''), type };
+    }
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`${new URL(url).hostname} answered ${r.status}`);
+    const blob = await r.blob();
+    return { b64: await base64Of(blob), type: blob.type || 'image/jpeg' };
+  }
+
   const unsupported = () => Promise.reject(new Error('This happens in the desktop app'));
 
   window.helper = {
@@ -302,6 +330,10 @@
     search: searchSongs,
     resolve: resolveLink,
     preview,
+    findSongInfo: (track) => SI.search(track || {}, getJson),
+    coverImage,
+    fileCover: async () => null,   // the phone can't look inside song files; the box says the file's own cover is used
+    applyInfoToMix: unsupported,
     // Songs and music videos (Lazy Mixtape Maker reads MP4, MKV, MOV, WEBM, AVI and M4V too).
     pickFiles: async () => Promise.all((await pick('audio/*,video/*', true)).map(deviceTrack)),
     pickFolder: unsupported,

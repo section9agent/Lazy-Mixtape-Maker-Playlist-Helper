@@ -1,3 +1,24 @@
+## Lazy Mixtape Maker Playlist Helper 0.6.0
+
+**Song info on every song, on both apps**
+- A **✎** button on each song in the tracklist opens its song info, like Lazy Mixtape Maker's: cover (the file's own,
+  a picture you choose, or none), title and artist.
+- **Remove vocals** can be set per song. Lazy Mixtape Maker needs the song split into parts (its Stems download) to
+  play it without vocals.
+
+**Find info online**
+- **Find info online** searches Apple Music's and Deezer's catalogues for the song and lists the closest matches with
+  their covers. Pick the right one with **Use this**, check it, then **Save**. Nothing changes until you do.
+
+**It goes everywhere the song goes**
+- Sessions and song packs carry the song info, vocals and the cover pictures, so phone edits arrive on the computer.
+- When the desktop builds the folder, the title, artist and cover are written into the copies (never your originals),
+  so Lazy Mixtape Maker shows them.
+- **Put song info into a saved mix…** writes the info and the vocals setting into a mix you saved in Lazy Mixtape
+  Maker from that folder (a playlist can't carry vocals, or covers on WAV files). A backup is made first.
+- Projects made in Lazy Mixtape Maker show their song info, and **Save to project** writes changes back. Changing only
+  song info or vocals doesn't re-plan the mix.
+
 ## Lazy Mixtape Maker Playlist Helper 0.5.0
 
 **Music videos**

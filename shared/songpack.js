@@ -4,6 +4,8 @@
 // Inside the zip:
 //   session.lmmhelper        the session; each packed phone song has `packed: "songs/03 - Artist - Title.mp3"`
 //   songs/<n> - <filename>   the song files, stored as they are (music is already compressed, so no deflate)
+//   covers/<key>.jpg         the cover pictures you chose in "Song info" (also kept inside the session itself;
+//                            these files are a second copy you can look at, and fill in if the session lacks one)
 //
 // This file builds the zip in the Android app (from the File objects the person picked) and has the
 // small helpers both sides share. The desktop unpacks it with main/songpack.js.
@@ -15,6 +17,58 @@
   const EXT = '.lmmpack';
   const SESSION_ENTRY = 'session.lmmhelper';
   const SONG_DIR = 'songs/';
+  const COVER_DIR = 'covers/';
+  const COVER_ENTRY = /^covers\/([0-9a-f]{16})\.jpg$/;
+
+  function b64ToBytes(b64) {
+    if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(b64, 'base64'));
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function bytesToB64(bytes) {
+    if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+
+  // The cover pictures a session uses, as pack entries.
+  function coverEntries(session) {
+    const used = new Set((session.tracks || []).map((t) => t.cover).filter(Boolean));
+    const out = [];
+    for (const [k, v] of Object.entries(session.covers || {})) {
+      if (used.has(k) && /^[0-9a-f]{16}$/.test(k)) out.push({ name: `${COVER_DIR}${k}.jpg`, blob: new Blob([b64ToBytes(v)], { type: 'image/jpeg' }) });
+    }
+    return out;
+  }
+
+  // A session's text with any cover picture it lacks filled in from the pack's covers/ files.
+  // covers: Map(key -> Uint8Array). Pictures that are in the session already win.
+  function mergeCovers(text, covers) {
+    if (!covers || !covers.size) return text;
+    let doc;
+    try {
+      doc = JSON.parse(String(text).replace(/^\uFEFF/, ''));
+    } catch (e) {
+      return text;   // the session's own parse reports it
+    }
+    if (!doc || !Array.isArray(doc.tracks)) return text;
+    const have = doc.covers && typeof doc.covers === 'object' ? doc.covers : {};
+    let added = 0;
+    for (const t of doc.tracks) {
+      const k = t && t.cover;
+      if (k && !have[k] && covers.has(k)) {
+        have[k] = bytesToB64(covers.get(k));
+        added++;
+      }
+    }
+    if (!added) return text;
+    doc.covers = have;
+    return JSON.stringify(doc);
+  }
   const LIMIT = 0xfffff000;   // a plain zip tops out just under 4 GB; packs that big are refused with a clear message
 
   // ---------- CRC-32 (the checksum zip files use) ----------
@@ -157,6 +211,7 @@
       n++;
     });
     const text = Session.serialize({ ...session, tracks });
+    entries.unshift(...coverEntries(Session.parse(text)));
     entries.unshift({ name: SESSION_ENTRY, blob: new Blob([text], { type: 'application/json' }) });
     const blob = await buildZip(entries, onProgress);
     return { blob, packed: n, missing };
@@ -223,11 +278,17 @@
     }
     const prefix = sess.name.includes('/') ? sess.name.slice(0, sess.name.lastIndexOf('/') + 1) : '';
     const songs = new Map();
+    const covers = new Map();
     for (const e of entries) {
       const n = e.name.startsWith(prefix) ? e.name.slice(prefix.length) : e.name;
       if (safeSongEntry(n) && e.blob.size === e.size) songs.set(n, e.blob);
+      const c = COVER_ENTRY.exec(n);
+      if (c && e.size <= 2 * 1024 * 1024 && e.blob.size === e.size) {
+        const b = new Uint8Array(await e.blob.arrayBuffer());
+        if (crcUpdate(0, b) === e.crc) covers.set(c[1], b);
+      }
     }
-    return { text: new TextDecoder('utf-8').decode(bytes), songs };
+    return { text: mergeCovers(new TextDecoder('utf-8').decode(bytes), covers), songs, covers };
   }
 
   async function isZip(blob) {
@@ -247,5 +308,5 @@
     return Math.max(1, Math.round(bytes / 1e3)) + ' KB';
   }
 
-  return { EXT, SESSION_ENTRY, SONG_DIR, LIMIT, crcUpdate, crcOfBlob, entryName, safeSongEntry, buildZip, pack, readZip, unpackLazy, isZip, key, sizeText };
+  return { EXT, SESSION_ENTRY, SONG_DIR, COVER_DIR, COVER_ENTRY, LIMIT, coverEntries, mergeCovers, b64ToBytes, bytesToB64, crcUpdate, crcOfBlob, entryName, safeSongEntry, buildZip, pack, readZip, unpackLazy, isZip, key, sizeText };
 });

@@ -9,6 +9,9 @@
 // neighbours, effects you added, "no vocals", video settings and covers all stay. Tempos, AI blends and AI effects
 // get redone, mostly around the changed songs; that's what the warning in the window is about.
 //
+// Song info set in the helper (title, artist, cover, "remove vocals") is written into the project the way LMM's own
+// Song info box keeps it (shared/lmmproject.js applySongInfo). When only song info changed, LMM isn't run at all.
+//
 // A copy of the project is saved beside it first, and put back if anything goes wrong.
 const fs = require('fs');
 const path = require('path');
@@ -69,7 +72,27 @@ function describe(beforeUids, items) {
   return { added, removed, moved, changed: added > 0 || removed > 0 || moved };
 }
 
-async function save({ file, expectHash, items, runLmm, ytdlp, ffmpeg, bitrate = 320, audioFormat = 'mp3', videos = 'video', onEvent = () => {}, signal }) {
+// The song info in the window, as entries for LP.applySongInfo. uidOf maps a window item to its project track.
+function infoEntries(doc, items, uidOf) {
+  const songOf = new Map(doc.plan.tracks.map((t) => [String(t.uid), String(t.song_id)]));
+  const out = [];
+  for (const it of items) {
+    const uid = uidOf(it);
+    if (!uid || !songOf.has(uid)) continue;
+    const e = { uid, songId: songOf.get(uid), noVocals: !!it.noVocals };
+    if (it.infoEdited) Object.assign(e, { infoEdited: true, title: it.title, artist: it.artist, cover: it.cover });
+    out.push(e);
+  }
+  return out;
+}
+
+// How many song info changes saving would make to the songs already in the project.
+function countInfo(doc, items, covers) {
+  const trial = JSON.parse(JSON.stringify({ songs: doc.songs, plan: { tracks: doc.plan.tracks }, extra: doc.extra || {} }));
+  return LP.applySongInfo(trial, infoEntries(trial, items.filter((i) => i.source === 'lmm'), (i) => i.uid), covers);
+}
+
+async function save({ file, expectHash, items, covers = {}, runLmm, ytdlp, ffmpeg, bitrate = 320, audioFormat = 'mp3', videos = 'video', onEvent = () => {}, signal }) {
   const before = readProject(file);
   if (expectHash && before.hash !== expectHash) {
     throw new Error('The project has changed since you opened it (maybe it was saved in Lazy Mixtape Maker). Open it again, then make your changes.');
@@ -83,10 +106,25 @@ async function save({ file, expectHash, items, runLmm, ytdlp, ffmpeg, bitrate = 
   }
   if (items.length < 2) throw new Error('A mix needs at least two songs');
   const what = describe(origUids, items);
-  if (!what.changed) return { ...what, backup: null };
+  what.info = countInfo(orig, items, covers);
+  if (!what.changed && !what.info) return { ...what, backup: null };
 
   const backup = backupName(file);
   fs.copyFileSync(file, backup);
+  if (!what.changed) {
+    // only song info: no need to bother Lazy Mixtape Maker
+    try {
+      LP.applySongInfo(orig, infoEntries(orig, items, (i) => i.uid), covers);
+      writeAtomic(file, LP.serialize(orig));
+      const done = readProject(file);
+      return { ...what, backup, hash: done.hash, project: LP.summarize(done.doc) };
+    } catch (e) {
+      fs.copyFileSync(backup, file);
+      fs.rmSync(backup, { force: true });
+      e.message = `${e.message}. The project was put back as it was.`;
+      throw e;
+    }
+  }
   const dir = path.dirname(file);
   const fresh = items.map((it, index) => ({ it, index })).filter((x) => x.it.source !== 'lmm');
 
@@ -165,7 +203,10 @@ async function save({ file, expectHash, items, runLmm, ytdlp, ffmpeg, bitrate = 
     // 4) put back anything this Lazy Mixtape Maker dropped (fields from a newer version, song locations)
     const final = readProject(file);
     if (LP.uids(final.doc).join('|') !== order.join('|')) throw new Error('The saved project doesn\'t have the songs in the new order');
-    if (LP.restoreLost(orig, final.doc)) writeAtomic(file, LP.serialize(final.doc));
+    let fix = LP.restoreLost(orig, final.doc);
+    // 5) the song info: titles, artists and covers on the songs, "remove vocals" on the tracks
+    fix += LP.applySongInfo(final.doc, infoEntries(final.doc, items, (i) => (i.source === 'lmm' ? i.uid : newUid.get(i.id))), covers);
+    if (fix) writeAtomic(file, LP.serialize(final.doc));
     const done = readProject(file);
     return { ...what, backup, hash: done.hash, project: LP.summarize(done.doc) };
   } catch (e) {
@@ -182,4 +223,39 @@ async function save({ file, expectHash, items, runLmm, ytdlp, ffmpeg, bitrate = 
   }
 }
 
-module.exports = { readProject, save, describe, backupName, usesSongsFolder, hash };
+// A mix saved in Lazy Mixtape Maker from a mixtape folder the helper built: put the song info chosen in the helper
+// (title, artist, cover, remove vocals) into it. A playlist can't carry covers or "remove vocals", so this is how
+// they reach the project. Songs are matched by file name: the folder's files are what LMM analysed.
+// tracks: the helper's tracks, each with `file` (its name in the mixtape folder).
+function applyToMix({ file, tracks, covers = {} }) {
+  const { doc } = readProject(file);
+  const byName = new Map();
+  for (const s of doc.songs) {
+    const n = String(s.filename || path.basename(String(s.relpath || ''))).toLowerCase();
+    if (n) byName.set(n, s);
+  }
+  const entries = [];
+  let matched = 0;
+  const missing = [];
+  for (const t of tracks) {
+    if (!t.file) continue;
+    const song = byName.get(path.basename(t.file).toLowerCase());
+    if (!song) {
+      if (t.infoEdited || t.noVocals) missing.push(names.displayName(t));
+      continue;
+    }
+    matched++;
+    const e = { songId: String(song.id), noVocals: !!t.noVocals };
+    if (t.infoEdited) Object.assign(e, { infoEdited: true, title: t.title, artist: t.artist, cover: t.cover });
+    entries.push(e);
+  }
+  if (!matched) throw new Error("None of this mixtape's songs are in that project. Pick the mix you saved in Lazy Mixtape Maker from this mixtape's folder.");
+  const changes = LP.applySongInfo(doc, entries, covers);
+  if (!changes) return { matched, missing, changes, backup: null };
+  const backup = backupName(file);
+  fs.copyFileSync(file, backup);
+  writeAtomic(file, LP.serialize(doc));
+  return { matched, missing, changes, backup };
+}
+
+module.exports = { readProject, save, applyToMix, describe, countInfo, infoEntries, backupName, usesSongsFolder, hash };

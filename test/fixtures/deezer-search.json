@@ -1,0 +1,4 @@
+{"data":[
+{"id":1,"title":"Chrome Sunset","duration":244,"artist":{"name":"Neon Harbor"},"album":{"title":"Midnight Grid","cover_medium":"https://e-cdns-images.dzcdn.net/images/cover/abc/250x250-000000-80-0-0.jpg","cover_xl":"https://e-cdns-images.dzcdn.net/images/cover/abc/1000x1000-000000-80-0-0.jpg"}},
+{"id":2,"title":"Sunset Chrome","duration":190,"artist":{"name":"Cover Band"},"album":{"title":"Tributes","cover_xl":"https://evil.example.com/x.jpg"}}
+],"total":2}

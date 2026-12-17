@@ -19,4 +19,22 @@ async function postJson(url, body, { timeoutMs = 20000 } = {}) {
   return r.json();
 }
 
-module.exports = { getText, postJson, UA };
+async function getJson(url, opts) {
+  return JSON.parse(await getText(url, opts));
+}
+
+// A cover picture from one of the music catalogues' picture servers (only those; see shared/songinfo.js),
+// as base64. The window turns it into the small JPEG the song info keeps.
+async function getImage(url, { allowed, timeoutMs = 20000, maxBytes = 8 * 1024 * 1024 } = {}) {
+  if (!allowed || !allowed(url)) throw new Error('The helper only downloads cover pictures from the music catalogues it searches');
+  const r = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(timeoutMs), redirect: 'follow' });
+  if (!r.ok) throw new Error(`${new URL(url).hostname} answered ${r.status}`);
+  if (r.url && !allowed(r.url)) throw new Error('The cover picture moved somewhere the helper doesn\'t download from');
+  const type = String(r.headers.get('content-type') || '');
+  if (!/^image\//i.test(type)) throw new Error('That wasn\'t a picture');
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (buf.length > maxBytes) throw new Error('That picture is too big');
+  return { b64: buf.toString('base64'), type: type.split(';')[0] };
+}
+
+module.exports = { getText, getJson, getImage, postJson, UA };

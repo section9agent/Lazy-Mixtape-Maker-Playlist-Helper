@@ -40,9 +40,13 @@ contextBridge.exposeInMainWorld('helper', {
   openProject: (opts) => call('project:open', opts),
   saveProject: (p) => call('project:save', p),
   openProjectInLmm: (file) => call('lmm:openProject', file),
+  applyInfoToMix: (session, dir) => call('mix:applyInfo', { session, dir }),
   checkUpdates: () => call('updates:check'),
   openUrl: (u) => call('shell:openUrl', u),
   preview: (track, projectFile) => call('preview:get', { track, projectFile }),
+  fileCover: (track, projectFile) => call('info:fileCover', { track, projectFile }),
+  findSongInfo: (track) => call('info:search', track),
+  coverImage: (url) => call('info:image', url),
   onBuildEvent: (fn) => on('build:event', fn),
   onMatchProgress: (fn) => on('match:progress', fn),
 });

@@ -80,6 +80,32 @@ from YouTube Music or your files, take songs out, drag them into a new order, th
 On the phone, **Open session** reads a `.lmm` you copied there, lets you plan the same changes, and
 **Send to desktop** passes them on. The desktop app asks where the project is, then you press **Save to project**.
 
+## Song info and vocals
+
+Every song in the tracklist has a **✎** button, on both apps. It opens the same song info Lazy Mixtape Maker has:
+
+- **Cover**: the cover inside the song file (the default), **Choose picture** for one of your own, or **No cover**.
+  Pictures are shrunk to fit 600×600 and saved as JPEG, the way Lazy Mixtape Maker keeps them.
+- **Title** and **Artist**. Leaving the title empty keeps the old one, as in Lazy Mixtape Maker.
+- **Remove vocals**: Lazy Mixtape Maker plays the song without its singer. It needs the song split into parts for that
+  (the Stems download in Lazy Mixtape Maker) and does the split the first time it plays the song.
+- **Find info online** looks the song up in Apple Music's and Deezer's catalogues and lists the closest matches with
+  their covers, best first. Nothing changes until you press **Use this** on the right one, and nothing is kept until
+  you press **Save**. Cover pictures are only downloaded from those catalogues' own picture servers.
+
+Edited songs show their cover in the list and a pink ✎. Where the info goes:
+
+- **Sessions and song packs** keep it all, cover pictures included (in the pack's `covers` folder), so what you set on
+  the phone arrives on the computer.
+- **The built folder**: the title, artist and cover are written into the copies in the folder (your own files are never
+  changed), so Lazy Mixtape Maker reads them when it opens the playlist. MP3, FLAC and M4A get the cover; WAV and
+  videos get the title and artist only (Lazy Mixtape Maker uses a frame of a video as its cover anyway).
+- **Remove vocals** and covers on WAV files can't travel in a playlist. So after you've opened the folder in Lazy
+  Mixtape Maker and saved the mix, press **Put song info into a saved mix…** (desktop) and pick that `.lmm`: the helper
+  puts every song's info and vocals setting into it the way Lazy Mixtape Maker stores them, after a backup.
+- **Projects made in Lazy Mixtape Maker**: the helper shows the info the project already has, and **Save to project**
+  writes your changes into it. A change to song info or vocals only is saved without re-planning the mix.
+
 ## Phone to computer
 
 The phone app does everything the desktop app does except download and save into a mix: search, YouTube and
@@ -88,7 +114,8 @@ saved (MP3/FLAC, videos) is set on the computer, which does the downloading. The
 (Android's file picker only hands over files), so pick the files instead.
 
 1. On the phone, search YouTube Music, paste links, or add songs from the phone, and put them in order.
-2. Press **Send to desktop**. It packs the playlist and the song files you added from the phone into one `.lmmpack`
+2. Press **Send to desktop**. It packs the playlist, its song info and cover pictures, and the song files you added
+   from the phone into one `.lmmpack`
    file (an ordinary zip), saves it on the phone in **Documents/LMM Playlist Helper**, then opens Android's share
    menu so you can send it to your computer (Quick Share, Drive, email, USB, whatever's easiest).
 3. On the computer, **Open session** and pick the file. The songs are unpacked into a "<name> songs" folder beside
