@@ -3,6 +3,11 @@
 - The desktop app has a new **Save pack** button: it saves a song pack (the playlist, song info, cover pictures and
   your own song files) that the phone app opens with **Open session**. YouTube songs stay links. When the pack comes
   back from the phone, songs still in their old place on the computer are used there, not copied again.
+- The phone's tracklist is easier to read: each song's title (up to two lines) and artist get their own line with a
+  bigger cover, and the buttons sit underneath.
+- Songs can be dragged into place on the phone: drag the **⠿** handle on the left, or touch and hold a song. Drag
+  near the top or bottom of the screen and the list scrolls, faster the longer you hold there. The ▲ ▼ buttons stay
+  for small moves.
 - On Android, **Send to desktop** is now called **Save pack**, since it saves the song pack on the phone first and
   then offers to share it. It works the same as before.
 

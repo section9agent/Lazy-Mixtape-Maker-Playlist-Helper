@@ -681,6 +681,111 @@
     if (r.missing.length) log(`Not in that mix, so left out: ${r.missing.join(', ')}.`, 'err');
   }, e.currentTarget));
 
+  // Moving songs on a phone: touch the handle and drag, or touch and hold anywhere on a song (not its buttons).
+  // The song follows the finger through the list, and the page scrolls when the finger is near the top or bottom
+  // of the screen. Built for long lists: only the song under the finger is looked at as it moves.
+  let touchDrag = null;
+  function phoneDrag(li, grip, index) {
+    const begin = (y) => {
+      touchDrag = { li, from: index, y, raf: 0, ol: li.parentElement };
+      li.classList.add('lifted');
+      document.body.classList.add('drag-on');
+      try {
+        if (navigator.vibrate) navigator.vibrate(15);
+      } catch (e) { /* no buzz, no matter */ }
+      touchDrag.raf = requestAnimationFrame(dragTick);
+    };
+    grip.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      e.preventDefault();
+      begin(e.touches[0].clientY);
+    }, { passive: false });
+    let hold = null;
+    li.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1 || e.target.closest('button, .drag-handle, .state.pick')) return;
+      const t0 = e.touches[0];
+      hold = { x: t0.clientX, y: t0.clientY, cy: t0.clientY };
+      hold.timer = setTimeout(() => {
+        const y = hold ? hold.cy : t0.clientY;
+        hold = null;
+        begin(y);
+      }, 450);
+    }, { passive: true });
+    li.addEventListener('touchmove', (e) => {
+      if (!hold) return;
+      const t1 = e.touches[0];
+      hold.cy = t1.clientY;
+      if (Math.hypot(t1.clientX - hold.x, t1.clientY - hold.y) > 10) {
+        clearTimeout(hold.timer);
+        hold = null;   // the finger moved first, so it's a scroll, not a hold
+      }
+    }, { passive: true });
+    const cancelHold = () => {
+      if (hold) clearTimeout(hold.timer);
+      hold = null;
+    };
+    li.addEventListener('touchend', cancelHold);
+    li.addEventListener('touchcancel', cancelHold);
+    li.addEventListener('contextmenu', (e) => { if (touchDrag || hold) e.preventDefault(); });
+  }
+
+  // While dragging: put the song where the finger is, and scroll near the edges.
+  function dragPlace() {
+    const d = touchDrag;
+    const r = d.ol.getBoundingClientRect();
+    const under = document.elementFromPoint(r.left + r.width / 2, d.y);
+    const row = under && under.closest('li.track');
+    if (row && row !== d.li && row.parentElement === d.ol) {
+      const rr = row.getBoundingClientRect();
+      if (d.y < rr.top + rr.height / 2) d.ol.insertBefore(d.li, row);
+      else d.ol.insertBefore(d.li, row.nextSibling);
+    } else if (d.y < r.top) d.ol.insertBefore(d.li, d.ol.firstChild);
+    else if (d.y > r.bottom) d.ol.appendChild(d.li);
+  }
+  function dragTick() {
+    const d = touchDrag;
+    if (!d) return;
+    const edge = 90;
+    const scroller = d.ol.scrollHeight > d.ol.clientHeight + 2 ? d.ol : null;
+    const top = scroller ? Math.max(0, scroller.getBoundingClientRect().top) : 0;
+    const bottom = scroller ? Math.min(window.innerHeight, scroller.getBoundingClientRect().bottom) : window.innerHeight;
+    let v = 0;
+    if (d.y < top + edge) v = -Math.ceil(((top + edge - d.y) / edge) * 22);
+    else if (d.y > bottom - edge) v = Math.ceil(((d.y - (bottom - edge)) / edge) * 22);
+    // the longer the finger stays at the edge, the faster it goes (up to 3x), so a long list goes by quickly
+    d.edgeFrames = v ? (d.edgeFrames || 0) + 1 : 0;
+    v = Math.round(v * Math.min(3, 1 + d.edgeFrames / 90));
+    if (v) {
+      if (scroller) scroller.scrollTop += v;
+      else window.scrollBy(0, v);
+    }
+    dragPlace();
+    d.raf = requestAnimationFrame(dragTick);
+  }
+  document.addEventListener('touchmove', (e) => {
+    if (!touchDrag) return;
+    e.preventDefault();   // the finger moves the song, not the page
+    touchDrag.y = e.touches[0].clientY;
+  }, { passive: false });
+  const dragEnd = (e) => {
+    const d = touchDrag;
+    if (!d) return;
+    if (e && e.cancelable) e.preventDefault();
+    touchDrag = null;
+    cancelAnimationFrame(d.raf);
+    document.body.classList.remove('drag-on');
+    d.li.classList.remove('lifted');
+    const to = Array.prototype.indexOf.call(d.ol.children, d.li);
+    if (to >= 0 && to !== d.from) {
+      const [moved] = state.tracks.splice(d.from, 1);
+      state.tracks.splice(to, 0, moved);
+      saveDraft();
+    }
+    renderTracks();
+  };
+  document.addEventListener('touchend', dragEnd, { passive: false });
+  document.addEventListener('touchcancel', dragEnd, { passive: false });
+
   function renderTracks() {
     const ol = $('tracklist');
     ol.textContent = '';
@@ -740,8 +845,24 @@
         down.addEventListener('click', () => move(1));
         handle.append(up, down);
       }
-      li.append(handle, el('span', 'num', String(i + 1).padStart(2, '0')), el('span', 'badge ' + t.source, badgeText),
-        playButton(t), coverThumb(t), info, el('span', 'dur', t.duration ? N.fmtTime(t.duration) : ''), stEl, edit, rm);
+      const num = el('span', 'num', String(i + 1).padStart(2, '0'));
+      const badge = el('span', 'badge ' + t.source, badgeText);
+      const dur = el('span', 'dur', t.duration ? N.fmtTime(t.duration) : '');
+      if (isDesktop) li.append(handle, num, badge, playButton(t), coverThumb(t), info, dur, stEl, edit, rm);
+      else {
+        // Phone: a drag handle down the left, the cover and the whole title on top, the buttons underneath.
+        li.classList.add('phone');
+        const grip = el('span', 'drag-handle', '⠿');
+        grip.title = 'Drag to move';
+        const top = el('div', 'row-top');
+        top.append(coverThumb(t), info);
+        const bottom = el('div', 'row-bottom');
+        bottom.append(num, badge, playButton(t), el('span', 'spacer'), dur, handle, edit, rm);
+        const body = el('div', 'row-body');
+        body.append(top, bottom);
+        li.append(grip, body);
+        phoneDrag(li, grip, i);
+      }
 
       li.addEventListener('dragstart', (e) => {
         dragFrom = i;

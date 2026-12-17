@@ -129,6 +129,9 @@ an app reopen a file later without asking again); the log says which. Add them a
 Otherwise the computer looks for them in your **Music folders** (Settings) by artist, title and length: press
 **Find phone songs**. Anything not found can be picked by hand (click "not found") or removed.
 
+On the phone, move a song by dragging the **⠿** handle on its left, or touch and hold the song and drag. Drag near the
+top or bottom of the screen to scroll the list (it speeds up the longer you hold there); ▲ ▼ move a song one place.
+
 ### Computer to phone
 
 **Save pack** on the desktop does the same the other way: it packs the playlist, song info, cover pictures and your

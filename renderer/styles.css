@@ -206,6 +206,29 @@ menu { display: flex; gap: 8px; justify-content: flex-end; margin: 6px 0 0; padd
   .track .state { display: none; }
 }
 
+/* Phone tracklist: the title gets its own line, the buttons go underneath, and a handle on the left moves the song */
+.track.phone { grid-template-columns: 30px minmax(0, 1fr); gap: 6px; padding: 6px 8px 6px 2px; cursor: default; align-items: stretch;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.track.phone .drag-handle { display: grid; place-items: center; color: var(--muted); font-size: 20px; border-radius: 6px;
+  touch-action: none; background: rgba(41, 198, 255, 0.05); }
+.track.phone .row-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.track.phone .row-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.track.phone .row-top .cover-thumb { width: 44px; height: 44px; flex: none; }
+.track.phone .info { min-width: 0; flex: 1; }
+.track.phone .title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 15px; line-height: 1.25; }
+.track.phone .sub { font-size: 13px; }
+.track.phone .row-bottom { display: flex; align-items: center; gap: 8px; }
+.track.phone .row-bottom .spacer { flex: 1; }
+.track.phone .badge { padding: 2px 6px; }
+.track.phone .mover { flex-direction: row; gap: 4px; }
+.track.phone .mover button { width: 32px; height: 28px; font-size: 11px; }
+.track.phone .edit, .track.phone .remove { width: 34px; height: 30px; }
+.track.phone .state { display: none; }
+.track.phone.lifted { position: relative; z-index: 3; border-color: var(--pink); background: #2a1050;
+  box-shadow: 0 0 0 1px var(--pink), 0 8px 24px rgba(255, 62, 165, 0.35); transform: scale(1.02); }
+.track.phone.lifted .drag-handle { color: var(--pink); }
+body.drag-on { overscroll-behavior: none; }
+
 /* editing a Lazy Mixtape Maker project */
 .banner.project { border-color: var(--blue); background: rgba(41, 198, 255, 0.10); justify-content: space-between; }
 .banner.project b { color: var(--blue-hot); }
