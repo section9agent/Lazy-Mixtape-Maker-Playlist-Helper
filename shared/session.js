@@ -47,6 +47,14 @@
     return v == null ? '' : String(v);
   }
 
+  const YT_URL = /^https:\/\/(music\.|www\.|m\.)?youtube\.com\/|^https:\/\/youtu\.be\//;
+
+  // In a song pack (.lmmpack), where a song's file is: always a plain file in songs/.
+  function cleanPacked(p) {
+    p = str(p);
+    return /^songs\/[^\\/\u0000-\u001f]+$/.test(p) && !/^songs\/\.\.?$/.test(p) ? p : '';
+  }
+
   function cleanTrack(t) {
     if (!t || typeof t !== 'object') throw new Error('A song in the session is empty');
     const source = SOURCES.includes(t.source) ? t.source : null;
@@ -64,6 +72,13 @@
     if (t.cover === '' || COVER_KEY.test(str(t.cover))) out.cover = str(t.cover);
     if (t.noVocals) out.noVocals = true;
     if (/^[0-9a-f]{12}$/.test(str(t.tagged))) out.tagged = str(t.tagged);   // the song info written into `file` (main/tagger.js)
+    // A YouTube song the desktop downloaded and packed as a file: where it came from, so it keeps its picture,
+    // the phone can still play it from YouTube without the file, and it stays the same song for the duplicate check.
+    if (source !== 'youtube' && source !== 'lmm' && YT_URL.test(str(t.ytUrl))) {
+      out.ytUrl = str(t.ytUrl);
+      if (/^https:\/\//.test(str(t.thumbnail))) out.thumbnail = str(t.thumbnail);
+      if (KINDS.includes(t.kind)) out.kind = t.kind;
+    }
     if (source === 'youtube') {
       out.url = str(t.url);
       out.videoId = str(t.videoId);
@@ -71,7 +86,7 @@
       // 'song' (YouTube Music's audio track) or 'video' (a music video); unknown until YouTube says.
       if (KINDS.includes(t.kind)) out.kind = t.kind;
       if (/^[A-Za-z0-9]{22}$/.test(str(t.spotifyId))) out.spotifyId = str(t.spotifyId);   // matched from a Spotify playlist
-      if (!/^https:\/\/(music\.|www\.|m\.)?youtube\.com\/|^https:\/\/youtu\.be\//.test(out.url)) {
+      if (!YT_URL.test(out.url)) {
         if (/^[\w-]{11}$/.test(out.videoId)) out.url = `https://music.youtube.com/watch?v=${out.videoId}`;
         else throw new Error(`"${out.title || 'A song'}" has no YouTube link`);
       }
@@ -80,6 +95,8 @@
       out.songId = str(t.songId);
       out.filename = str(t.filename);
       if (!out.uid) throw new Error(`"${out.title || 'A song'}" has no track id from the project`);
+      // A pack from the desktop carries a copy of the project's file for this song, so the phone can play it.
+      if (cleanPacked(t.packed)) out.packed = cleanPacked(t.packed);
     } else if (source === 'local') {
       out.path = str(t.path);
       out.filename = str(t.filename) || out.path.split(/[\\/]/).pop();
@@ -88,9 +105,8 @@
     } else {
       out.filename = str(t.filename);
       out.size = num(t.size);
-      // In a song pack (.lmmpack), where the phone put this song's file: always a plain file in songs/.
-      const packed = str(t.packed);
-      if (/^songs\/[^\\/\u0000-\u001f]+$/.test(packed) && !/^songs\/\.\.?$/.test(packed)) out.packed = packed;
+      // In a song pack (.lmmpack), where this song's file is.
+      if (cleanPacked(t.packed)) out.packed = cleanPacked(t.packed);
       // A song the desktop packed for the phone: where it was on that computer, so opening the pack there again
       // uses the file where it is instead of a second copy.
       if (t.computerPath) out.computerPath = str(t.computerPath);

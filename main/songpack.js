@@ -9,6 +9,7 @@ const { Transform, Readable } = require('stream');
 const Session = require('../shared/session');
 const Pack = require('../shared/songpack');
 const Names = require('../shared/names');
+const { projectSongFile } = require('./preview');
 
 function readAt(fd, pos, len) {
   const b = Buffer.alloc(len);
@@ -176,6 +177,11 @@ async function open(file, { dir, onEvent } = {}) {
   const tracks = [];
   const used = new Set();
   for (const t of session.tracks) {
+    if (t.source === 'lmm' && t.packed) {
+      const { packed, ...rest } = t;   // the copy was for the phone; here the project has the song
+      tracks.push(rest);
+      continue;
+    }
     if (t.source !== 'device' || !t.packed) {
       tracks.push(t);
       continue;
@@ -202,6 +208,7 @@ async function open(file, { dir, onEvent } = {}) {
           id: t.id, source: 'local', title: t.title, artist: t.artist, album: t.album, duration: t.duration,
           path: t.computerPath, filename: path.basename(t.computerPath), size: st.size,
           infoEdited: t.infoEdited, cover: t.cover, noVocals: t.noVocals,
+          ytUrl: t.ytUrl, thumbnail: t.thumbnail, kind: t.kind,
         });
         continue;
       }
@@ -240,6 +247,7 @@ async function open(file, { dir, onEvent } = {}) {
       id: t.id, source: 'local', title: t.title, artist: t.artist, album: t.album, duration: t.duration,
       path: dest, filename: base, size: entry.usize, fromPack: true,
       infoEdited: t.infoEdited, cover: t.cover, noVocals: t.noVocals,   // your song info comes along
+      ytUrl: t.ytUrl, thumbnail: t.thumbnail, kind: t.kind,
     });
   }
   const out = Session.create(session.name, tracks, session.settings, session.app, session.project, session.covers);
@@ -250,34 +258,161 @@ async function open(file, { dir, onEvent } = {}) {
   };
 }
 
-// Saves a pack on the computer for the phone (or another computer): the session, its cover pictures and the
-// computer's own song files. Those songs go in as phone songs, so the phone can play them and pack them again.
-// YouTube songs stay links (the phone plays them from YouTube; the desktop downloads them).
-// Returns { file, packed, missing, size }; missing are songs whose file is no longer there (they stay as links to
-// this computer's file and the phone shows them as on the computer).
-async function save(file, session, { onProgress } = {}) {
+// The YouTube songs an earlier build of this mixtape already downloaded: videoId or link -> file.
+function builtSongs(outputDir, session) {
+  const map = new Map();
+  if (!outputDir) return map;
+  const folder = Names.safeName(session.name, 80);
+  const dir = path.join(outputDir, folder);
+  let prev = null;
+  try {
+    prev = Session.parse(fs.readFileSync(path.join(dir, folder + Session.EXT), 'utf8'));
+  } catch (e) {
+    return map;
+  }
+  for (const p of prev.tracks) {
+    if (p.source !== 'youtube' || !p.file) continue;
+    const f = path.join(dir, p.file);
+    if (fileSize(f)) map.set(p.videoId || p.url, f);
+  }
+  return map;
+}
+
+function fileSize(f) {
+  try {
+    const st = fs.statSync(f);
+    return st.isFile() ? st.size : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+const DOWNLOADED = /\.(mp3|flac|m4a|mp4|webm|opus|ogg|wav)$/i;
+const DOWNLOADS_DIR = 'YouTube downloads (playlist helper)';
+
+// Where YouTube songs downloaded for a pack wait: in the folder mixtape folders go in, so building the mixtape
+// afterwards moves them in instead of downloading them again (beside the pack if that folder isn't set).
+function downloadsDir(outputDir, packFile) {
+  return outputDir ? path.join(outputDir, DOWNLOADS_DIR) : songsDirFor(packFile);
+}
+
+// A YouTube song downloaded earlier for a pack ("Artist - Title [videoId].mp3"). `exts` limits which kinds of file
+// count (a build wants what the settings ask for).
+function findDownload(dir, t, exts) {
+  if (!dir || !/^[\w-]{11}$/.test(t.videoId || '')) return null;
+  let list = [];
+  try {
+    list = fs.readdirSync(dir);
+  } catch (e) {
+    return null;
+  }
+  const f = list.find((n) => n.includes(`[${t.videoId}]`) && DOWNLOADED.test(n) && (!exts || exts.includes(path.extname(n).toLowerCase()))
+    && fileSize(path.join(dir, n)));
+  return f ? path.join(dir, f) : null;
+}
+
+// Saves a pack on the computer for the phone (or another computer): the session, its cover pictures and a file
+// for every song it can, so the phone can play everything and pack it all again:
+//   your own songs           as they are
+//   YouTube songs            the copy an earlier build of this mixtape made, or downloaded now (with the same
+//                            settings a build uses) into downloadsDir, where saving a pack again or building the
+//                            mixtape finds them
+//   songs in the LMM project a copy of the file the project uses (they stay project songs; the copy is to hear them)
+//   phone songs              the file this computer packed earlier, if it's still there
+// These songs go in as phone songs, each remembering where it was on this computer, so opening the pack here again
+// uses the files where they are. A downloaded YouTube song also remembers its link and picture.
+// Returns { file, packed, downloaded, missing, failed, left, size, songsDir }: missing are your songs whose file is
+// gone, failed are YouTube songs that couldn't be downloaded (they stay links), left are songs with no file to send.
+async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, settings = {}, outputDir, signal } = {}) {
+  const set = { ...Session.DEFAULT_SETTINGS, ...(session.settings || {}), ...settings };
+  const songsDir = downloadsDir(outputDir, file);
+  const work = path.join(songsDir, '.downloading');
+  const built = builtSongs(outputDir, session);
+  const projectFile = session.project && session.project.file;
+  const stopped = () => signal && signal.aborted;
   const tracks = [];
   const files = new Map();
   const missing = [];
-  for (const t of session.tracks) {
-    let st = null;
-    if (t.source === 'local' && t.path) {
+  const failed = [];
+  const left = [];
+  let downloaded = 0;
+  let giveUp = '';
+  let fails = 0;
+  const toFetch = session.tracks.filter((t) => t.source === 'youtube' && !built.get(t.videoId || t.url) && !findDownload(songsDir, t)).length;
+  if (toFetch) onEvent({ type: 'stage', text: `Downloading ${toFetch} YouTube song${toFetch === 1 ? '' : 's'} for the pack into ${songsDir}…` });
+
+  for (let i = 0; i < session.tracks.length; i++) {
+    if (stopped()) throw new Error('Stopped');
+    const t = session.tracks[i];
+    const label = Names.displayName(t);
+    let where = null;
+    if (t.source === 'local') {
+      if (t.path && fileSize(t.path)) where = t.path;
+      else missing.push(t.title || t.filename || t.path);
+    } else if (t.source === 'device') {
+      if (t.computerPath && path.isAbsolute(t.computerPath) && fileSize(t.computerPath)) where = t.computerPath;
+      else left.push(label);
+    } else if (t.source === 'lmm') {
+      let f = null;
       try {
-        st = fs.statSync(t.path);
+        f = projectFile && path.isAbsolute(projectFile) && projectSongFile(projectFile, t.songId);
       } catch (e) {
-        st = null;
+        f = null;
+      }
+      if (f && fileSize(f)) {
+        files.set(Pack.key(t), await fs.openAsBlob(f));
+      } else left.push(label);
+      tracks.push(t);
+      continue;
+    } else if (t.source === 'youtube') {
+      where = built.get(t.videoId || t.url) || findDownload(songsDir, t);
+      if (where) onEvent({ type: 'track', index: i, label, state: 'kept' });
+      else if (giveUp) failed.push({ title: label, error: giveUp });
+      else {
+        onEvent({ type: 'track', index: i, label, state: 'working' });
+        try {
+          if (!ytdlp) throw new Error("yt-dlp isn't set up, so YouTube songs can't be downloaded");
+          const got = await ytdlp.download(t.url, work, {
+            bitrate: set.bitrate, format: set.audioFormat, videos: set.videos, kind: t.kind || '', signal,
+            onProgress: (pct) => onEvent({ type: 'progress', index: i, pct }),
+          });
+          const ext = path.extname(got).toLowerCase();
+          const stem = Names.safeName(Names.displayName(t), 140);
+          const tag = /^[\w-]{11}$/.test(t.videoId || '') ? ` [${t.videoId}]` : '';
+          let dest = path.join(songsDir, `${stem}${tag}${ext}`);
+          for (let n = 2; fs.existsSync(dest); n++) dest = path.join(songsDir, `${stem} (${n})${tag}${ext}`);
+          fs.renameSync(got, dest);
+          where = dest;
+          downloaded++;
+          fails = 0;
+          onEvent({ type: 'track', index: i, label, state: 'downloaded' });
+        } catch (e) {
+          if (stopped()) throw new Error('Stopped');
+          failed.push({ title: label, error: e.message });
+          onEvent({ type: 'track', index: i, label, state: 'failed', error: e.message });
+          // The same failure five times in a row with nothing downloaded: YouTube or yt-dlp isn't working right now,
+          // so the rest aren't tried one by one.
+          fails++;
+          if (fails >= 5 && !downloaded && failed.slice(-5).every((f) => f.error === e.message)) giveUp = e.message;
+        }
       }
     }
-    if (!st || !st.isFile()) {
-      if (t.source === 'local') missing.push(t.title || t.filename || t.path);
+    if (!where) {
       tracks.push(t);
       continue;
     }
-    const { path: where, fromPack, ...rest } = t;
-    const d = { ...rest, source: 'device', filename: path.basename(where), size: st.size, computerPath: where };
+    const { path: _p, fromPack, file: _f, tagged, url, videoId, spotifyId, computerPath, packed, ...rest } = t;
+    const d = { ...rest, source: 'device', filename: path.basename(where), size: fileSize(where), computerPath: where };
+    if (t.source === 'youtube') d.ytUrl = url;
     files.set(Pack.key(d), await fs.openAsBlob(where));
     tracks.push(d);
   }
+  try {
+    fs.rmSync(work, { recursive: true, force: true });
+  } catch (e) {
+    // leftovers in .downloading are harmless
+  }
+  if (stopped()) throw new Error('Stopped');
   const res = await Pack.pack({ ...session, tracks }, files, Session, onProgress);
   const tmp = `${file}.saving-${process.pid}`;
   try {
@@ -287,7 +422,7 @@ async function save(file, session, { onProgress } = {}) {
     fs.rmSync(tmp, { force: true });
     throw e;
   }
-  return { file, packed: res.packed, missing, size: res.blob.size };
+  return { file, packed: res.packed, downloaded, missing, failed, left, size: res.blob.size, songsDir };
 }
 
-module.exports = { readEntries, open, save, isPack, songsDirFor };
+module.exports = { readEntries, open, save, isPack, songsDirFor, downloadsDir, findDownload, DOWNLOADS_DIR };

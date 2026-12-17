@@ -134,11 +134,24 @@ top or bottom of the screen to scroll the list (it speeds up the longer you hold
 
 ### Computer to phone
 
-**Save pack** on the desktop does the same the other way: it packs the playlist, song info, cover pictures and your
-own song files into a `.lmmpack`. Copy it to the phone and open it there with **Open session**; the songs come in as
-phone songs, so they play and go back in the next pack. YouTube songs stay links (the phone plays them from YouTube).
+**Save pack** on the desktop does the same the other way: it puts the playlist, song info, cover pictures and a file
+for every song into a `.lmmpack`, so everything plays on the phone. Copy it to the phone and open it there with
+**Open session**; the songs come in as phone songs, so they play and go back in the next pack.
+
+- **Your own songs** go in as they are.
+- **YouTube songs** go in as files too: the copy an earlier **Build** of the mixtape made, or downloaded right then
+  (with the same MP3/FLAC/video settings as a build) into `YouTube downloads (playlist helper)` in the folder your
+  mixtape folders go in. Saving another pack doesn't download them again, and **Build** moves them into the mixtape
+  folder instead of downloading them again. The **Stop** button stops the downloading. A song YouTube won't give
+  (taken down, blocked, no internet) stays a link, and the log names it; save the pack again to retry.
+- **Songs already in a Lazy Mixtape Maker project** you're editing go in as a copy of the file the project uses, so the
+  phone can play them. They stay the project's songs, so the mix keeps its settings for them.
+
 When that pack comes back to the same computer, songs that are still where they were are used there instead of being
-copied again.
+copied again; the rest are unpacked beside the pack.
+
+What can't travel: a YouTube song YouTube won't give the computer stays a link (the phone plays it from YouTube when
+it's online), and a phone song that was never packed and isn't on the computer stays listed without a file.
 
 ## Duplicates
 

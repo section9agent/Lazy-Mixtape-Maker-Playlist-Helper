@@ -241,17 +241,29 @@ app.whenReady().then(() => {
       filters: [{ name: 'Song pack', extensions: [Pack.EXT.slice(1)] }],
     });
     if (r.canceled) return null;
+    if (building) throw new Error('A mixtape is being built. Wait for it to finish, then save the pack.');
+    const s = loadSettings();
     const stage = (text) => send('build:event', { type: 'stage', text });
     let last = -1;
-    return songPack.save(r.filePath, session, {
-      onProgress: (done, total) => {
-        const pct = Math.floor((done / Math.max(total, 1)) * 100);
-        if (pct >= last + 25) {
-          last = pct;
-          stage(`Packing the song files… ${pct}%`);
-        }
-      },
-    });
+    building = new AbortController();   // the Stop button stops this too (downloading can take a while)
+    try {
+      return await songPack.save(r.filePath, session, {
+        ytdlp,
+        settings: { bitrate: s.bitrate, audioFormat: s.audioFormat, videos: s.videos },
+        outputDir: s.outputDir,
+        signal: building.signal,
+        onEvent: (ev) => send('build:event', ev),
+        onProgress: (done, total) => {
+          const pct = Math.floor((done / Math.max(total, 1)) * 100);
+          if (pct >= last + 25) {
+            last = pct;
+            stage(`Packing the song files… ${pct}%`);
+          }
+        },
+      });
+    } finally {
+      building = null;
+    }
   });
   const looksLikeProject = (text) => text.slice(0, 400).includes(`"${LP.FORMAT}"`);
   handle('session:open', async (file) => {

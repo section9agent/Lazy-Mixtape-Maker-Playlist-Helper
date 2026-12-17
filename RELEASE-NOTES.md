@@ -1,3 +1,15 @@
+## Lazy Mixtape Maker Playlist Helper 0.6.2
+
+- The desktop's **Save pack** now puts a file in the pack for every song it can, so everything plays on the phone:
+  - YouTube songs are packed as files: the copy an earlier build made, or downloaded right then with your download
+    settings. Downloads wait in "YouTube downloads (playlist helper)" in your mixtapes folder, so the next pack, and
+    building the mixtape folder, don't download them again. **Stop** stops the downloading.
+  - Songs already in a Lazy Mixtape Maker project you're editing go in as copies, so the phone can play them. They stay
+    the project's songs.
+  - The log says how many songs went in and names any that couldn't (for example a YouTube song that was taken down).
+- Downloaded YouTube songs keep their YouTube link and picture on the phone, and the phone saves them back into its
+  own pack, so packs go back and forth between the two apps with nothing dropped.
+
 ## Lazy Mixtape Maker Playlist Helper 0.6.1
 
 - The desktop app has a new **Save pack** button: it saves a song pack (the playlist, song info, cover pictures and

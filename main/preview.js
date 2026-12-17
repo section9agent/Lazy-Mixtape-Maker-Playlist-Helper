@@ -67,6 +67,11 @@ function projectSongFile(projectFile, songId) {
   return tries.find((f) => fs.existsSync(f)) || null;
 }
 
+function videoIdOf(url) {
+  const m = /[?&]v=([\w-]{11})/.exec(url) || /youtu\.be\/([\w-]{11})/.exec(url);
+  return m ? m[1] : '';
+}
+
 async function get(track, { ytdlp, ffmpeg, projectFile, signal } = {}) {
   const t = track || {};
   let file = null;
@@ -81,6 +86,7 @@ async function get(track, { ytdlp, ffmpeg, projectFile, signal } = {}) {
     if (t.convert) return { ...media(await toMp3(ffmpeg, file, signal)), video: false };
     return { ...media(file), canConvert: true };
   }
+  if (t.source === 'device' && t.ytUrl) return get({ source: 'youtube', url: t.ytUrl, videoId: videoIdOf(t.ytUrl), kind: t.kind }, { ytdlp, signal });
   if (t.source === 'device') throw new Error('This song is still on the phone. Find it on this computer first (or send it in a song pack).');
   if (t.source !== 'youtube' || !t.url) throw new Error('Nothing to play for this song');
   const dir = cacheDir();

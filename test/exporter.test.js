@@ -132,3 +132,22 @@ test('music videos stay videos, songs follow the format setting, and a format ch
   assert.ok(media(res3.dir).includes('01 - A - Video.mp3'));
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('YouTube songs downloaded for a song pack are moved into the mixtape folder instead of downloaded again', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lmmh-'));
+  const out = path.join(root, 'out');
+  const cache = path.join(out, 'YouTube downloads (playlist helper)');
+  fs.mkdirSync(cache, { recursive: true });
+  tone(path.join(cache, 'YT One - First [aaaaaaaaaaa].mp3'));
+  tone(path.join(cache, 'YT Two - Second [bbbbbbbbbbb].flac'));   // FLAC, but this build wants MP3: downloaded fresh
+  const yt = fakeYt();
+  const session = S.create('Packed First', [
+    { source: 'youtube', videoId: 'aaaaaaaaaaa', title: 'First', artist: 'YT One', duration: 1 },
+    { source: 'youtube', videoId: 'bbbbbbbbbbb', title: 'Second', artist: 'YT Two', duration: 1 },
+  ]);
+  const res = await exporter.build({ session, parentDir: out, ytdlp: yt, ffmpeg });
+  assert.strictEqual(res.done, 2);
+  assert.deepStrictEqual(yt.calls, ['https://music.youtube.com/watch?v=bbbbbbbbbbb']);
+  assert.ok(!fs.existsSync(path.join(cache, 'YT One - First [aaaaaaaaaaa].mp3')));
+  assert.deepStrictEqual(fs.readdirSync(res.dir).filter((f) => f.endsWith('.mp3')).sort(), ['01 - YT One - First.mp3', '02 - YT Two - Second.mp3']);
+});

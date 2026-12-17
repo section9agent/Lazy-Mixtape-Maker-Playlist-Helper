@@ -12,6 +12,7 @@ const { spawn } = require('child_process');
 const names = require('../shared/names');
 const Session = require('../shared/session');
 const tagger = require('./tagger');
+const songPack = require('./songpack');
 
 function convertToMp3(ffmpeg, src, dest, bitrate = 320, signal) {
   return new Promise((resolve, reject) => {
@@ -133,6 +134,7 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
       const wasTagged = (prevAny && prevAny.tagged) || '';
       const sig = tagger.signature(t);
       let fresh = true;
+      let youtubeFile = null;
       // A local song whose own info you went back to: copy the original again rather than keep the old tags.
       if (wasTagged && !sig && t.source === 'local' && fs.existsSync(t.path)) {
         if (staged.has(keyOf(t))) {
@@ -150,7 +152,17 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
         fresh = false;
         onEvent({ type: 'track', index: i, label, state: 'kept' });
       } else if (t.source === 'youtube') {
-        const got = await ytdlp.download(t.url, work, {
+        // downloaded already for a song pack: moved in from there
+        const ok = settings.audioFormat === 'flac' ? ['.flac'] : ['.mp3'];
+        if (settings.videos !== 'audio' && t.kind !== 'song') ok.push('.mp4');
+        const cached = songPack.findDownload(songPack.downloadsDir(parentDir), t, ok);
+        if (cached) {
+          fs.mkdirSync(work, { recursive: true });
+          const tmp = path.join(work, `cached${path.extname(cached)}`);
+          moveFile(cached, tmp);
+          youtubeFile = tmp;
+        }
+        const got = youtubeFile || await ytdlp.download(t.url, work, {
           bitrate: settings.bitrate,
           format: settings.audioFormat,
           videos: settings.videos,
@@ -170,7 +182,7 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
         }
         if (!t.kind && settings.videos !== 'audio') t.kind = names.isVideo(got) ? 'video' : 'song';
         moveFile(got, dest);
-        onEvent({ type: 'track', index: i, label, state: 'downloaded' });
+        onEvent({ type: 'track', index: i, label, state: youtubeFile ? 'kept' : 'downloaded' });
       } else {
         if (!fs.existsSync(t.path)) throw new Error(`The file is gone: ${t.path}`);
         if (names.lmmReads(t.path)) fs.copyFileSync(t.path, dest);   // music videos included, as they are

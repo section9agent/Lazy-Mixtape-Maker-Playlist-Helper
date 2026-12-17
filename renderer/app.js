@@ -1007,10 +1007,25 @@
   }, e.currentTarget));
   $('btnSavePack').addEventListener('click', (e) => guard(async () => {
     if (!state.tracks.length) throw new Error('Add some songs first');
-    const r = await H.savePack(session());
+    if (state.building) throw new Error('Wait for the mixtape folder to finish building first');
+    setBuilding(true);
+    let r;
+    try {
+      r = await H.savePack(session());
+    } finally {
+      setBuilding(false);
+    }
     if (!r) return;
-    log(`Song pack saved: ${r.file} (${r.packed} song file${r.packed === 1 ? '' : 's'}, ${window.HelperSongPack.sizeText(r.size)}). Copy it to the phone and open it with "Open session".`, 'good');
-    if (r.missing.length) log(`Not found on this computer, so not in the pack: ${r.missing.join(', ')}.`, 'err');
+    const all = state.tracks.length;
+    const list = (a) => a.slice(0, 10).join('; ') + (a.length > 10 ? `; and ${a.length - 10} more` : '');
+    log(`Song pack saved: ${r.file} (${r.packed} of ${all} song file${all === 1 ? '' : 's'}, ${window.HelperSongPack.sizeText(r.size)}). Copy it to the phone and open it with "Open session".`, r.packed === all ? 'good' : '');
+    if (r.downloaded) log(`${r.downloaded} YouTube song${r.downloaded === 1 ? ' was' : 's were'} downloaded for the pack. ${r.downloaded === 1 ? 'It stays' : 'They stay'} in ${r.songsDir}, so saving another pack or building the mixtape folder won't download ${r.downloaded === 1 ? 'it' : 'them'} again.`);
+    if (r.failed.length) {
+      const why = [...new Set(r.failed.map((f) => f.error))];
+      log(`${r.failed.length} YouTube song${r.failed.length === 1 ? " couldn't be downloaded, so it's" : "s couldn't be downloaded, so they're"} in the pack as ${r.failed.length === 1 ? 'a link' : 'links'} (the phone plays ${r.failed.length === 1 ? 'it' : 'them'} from YouTube when it's online): ${list(r.failed.map((f) => f.title))}. ${why.length === 1 ? `Reason: ${why[0]}` : ''} Save the pack again to retry.`, 'err');
+    }
+    if (r.missing.length) log(`Not found on this computer, so not in the pack: ${list(r.missing)}.`, 'err');
+    if (r.left.length) log(`No file on this computer to send for: ${list(r.left)}. They're still listed, but the phone can't play them.`, 'err');
   }, e.currentTarget));
   $('btnOpen').addEventListener('click', (e) => guard(async () => {
     // One button opens all three: a session, a song pack from the phone, or a project made in Lazy Mixtape Maker.

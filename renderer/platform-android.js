@@ -94,17 +94,20 @@
       title: o.title || 'YouTube song', artist: N.cleanArtist(o.author_name || ''), thumbnail: o.thumbnail_url || '' }];
   }
 
-  // Previews: a phone song plays from the phone; a YouTube song plays in YouTube's own embedded player.
+  // Previews: a song file the phone has (picked, or in an opened pack) plays from the phone; a YouTube song plays
+  // in YouTube's own embedded player (so does a downloaded YouTube song whose file the phone doesn't have now).
   async function preview(track) {
     const t = track || {};
+    const f = (t.source === 'device' || t.source === 'lmm') && picked.get(Pack.key(t));
+    if (f) return { url: URL.createObjectURL(f), video: N.isVideo(t.filename || f.name || '') };
+    const vid = t.source === 'youtube' ? t.videoId : t.ytUrl && Y.videoIdFromUrl(t.ytUrl);
+    if (/^[\w-]{11}$/.test(vid || '')) {
+      return { embed: `https://www.youtube-nocookie.com/embed/${vid}?autoplay=1&playsinline=1&rel=0` };
+    }
     if (t.source === 'device') {
-      const f = picked.get(Pack.key(t));
-      if (!f) throw new Error('Add this song again from the phone to hear it (the phone only lets the app read songs picked since it was opened).');
-      return { url: URL.createObjectURL(f), video: N.isVideo(t.filename) };
+      throw new Error('Add this song again from the phone to hear it (the phone only lets the app read songs picked since it was opened), or open its song pack again.');
     }
-    if (t.source === 'youtube' && /^[\w-]{11}$/.test(t.videoId || '')) {
-      return { embed: `https://www.youtube-nocookie.com/embed/${t.videoId}?autoplay=1&playsinline=1&rel=0` };
-    }
+    if (t.source === 'lmm') throw new Error('This song is in the mix on the computer. Open the song pack from the desktop again to hear it here.');
     throw new Error('This song is on the computer, so the phone can\'t play it.');
   }
 
@@ -267,7 +270,7 @@
       const { text, songs } = await Pack.unpackLazy(f);
       const session = S.parse(text);
       for (const t of session.tracks) {
-        if (t.source === 'device' && t.packed && songs.has(t.packed)) picked.set(Pack.key(t), songs.get(t.packed));
+        if ((t.source === 'device' || t.source === 'lmm') && t.packed && songs.has(t.packed)) picked.set(Pack.key(t), songs.get(t.packed));
       }
       return { type: 'session', session };
     }

@@ -243,3 +243,153 @@ test('the desktop saves a pack the phone can open, and opening it on the desktop
   assert.strictEqual(op2.unpacked, 1);
   assert.strictEqual(path.dirname(op2.session.tracks[2].path), songPack.songsDirFor(back));
 });
+
+// A stand-in for yt-dlp: "downloads" made-up bytes, or fails for the links listed in `bad`.
+function fakeYtdlp(bad = {}) {
+  const calls = [];
+  return {
+    calls,
+    async download(url, work, opts) {
+      calls.push(url);
+      if (bad[url]) throw new Error(bad[url]);
+      fs.mkdirSync(work, { recursive: true });
+      const id = /v=([\w-]{11})/.exec(url)[1];
+      const f = path.join(work, `${id}.${opts.format === 'flac' ? 'flac' : 'mp3'}`);
+      fs.writeFileSync(f, bytes(50000 + calls.length, calls.length + 7));
+      if (opts.onProgress) opts.onProgress(100);
+      return f;
+    },
+  };
+}
+
+test('the desktop packs every song it has a file for, YouTube songs and project songs included, and it all comes back', async () => {
+  const dir = tmpdir();
+  const music = path.join(dir, 'Music');
+  const out = path.join(dir, 'Mixtapes');
+  fs.mkdirSync(music);
+  const a = path.join(music, 'Neon Harbor - Chrome Sunset.mp3');
+  fs.writeFileSync(a, bytes(70000, 1));
+  const yt = (id, title) => ({ source: 'youtube', url: `https://music.youtube.com/watch?v=${id}`, videoId: id, title, artist: 'YT Artist', thumbnail: `https://i.ytimg.com/vi/${id}/hq.jpg` });
+  // an earlier build of this mixtape already downloaded the first YouTube song
+  const builtDir = path.join(out, 'Desk Mix');
+  fs.mkdirSync(builtDir, { recursive: true });
+  fs.writeFileSync(path.join(builtDir, '02 - YT Artist - Built Song.mp3'), bytes(60000, 3));
+  fs.writeFileSync(path.join(builtDir, 'Desk Mix.lmmhelper'), Session.serialize(Session.create('Desk Mix', [
+    { ...yt('aaaaaaaaaaa', 'Built Song'), file: '02 - YT Artist - Built Song.mp3' },
+  ])));
+  // a Lazy Mixtape Maker project being edited, with one of its songs
+  const projDir = path.join(dir, 'Friday Mix');
+  fs.mkdirSync(projDir);
+  const projSong = path.join(projDir, 'In The Mix.mp3');
+  fs.writeFileSync(projSong, bytes(40000, 4));
+  const projFile = path.join(projDir, 'Friday Mix.lmm');
+  fs.writeFileSync(projFile, JSON.stringify({ format: 'lazy-mixtape-maker-session', plan: { tracks: [{ uid: 'u1', song_id: 's1' }] }, songs: [{ id: 's1', path: projSong, filename: 'In The Mix.mp3' }] }));
+  const session = Session.create('Desk Mix', [
+    { source: 'lmm', uid: 'u1', songId: 's1', filename: 'In The Mix.mp3', title: 'In The Mix', artist: 'Mixed' },
+    { source: 'local', path: a, title: 'Chrome Sunset', artist: 'Neon Harbor', noVocals: true },
+    yt('aaaaaaaaaaa', 'Built Song'),
+    yt('bbbbbbbbbbb', 'Fresh Song'),
+    yt('ccccccccccc', 'Blocked Song'),
+  ], {}, {}, { file: projFile, name: 'Friday Mix', uids: ['u1'] });
+  const ytdlp = fakeYtdlp({ 'https://music.youtube.com/watch?v=ccccccccccc': 'Video unavailable' });
+  const file = path.join(dir, 'Desk Mix.lmmpack');
+  const events = [];
+  const res = await songPack.save(file, session, { ytdlp, outputDir: out, onEvent: (e) => events.push(e) });
+  assert.strictEqual(res.packed, 4);
+  assert.strictEqual(res.downloaded, 1);
+  assert.deepStrictEqual(ytdlp.calls, ['https://music.youtube.com/watch?v=bbbbbbbbbbb', 'https://music.youtube.com/watch?v=ccccccccccc']);
+  assert.deepStrictEqual(res.failed, [{ title: 'YT Artist - Blocked Song', error: 'Video unavailable' }]);
+  assert.deepStrictEqual(res.left, []);
+  const fresh = path.join(out, 'YouTube downloads (playlist helper)', 'YT Artist - Fresh Song [bbbbbbbbbbb].mp3');
+  assert.ok(fs.existsSync(fresh));
+  assert.ok(!fs.existsSync(path.join(out, 'YouTube downloads (playlist helper)', '.downloading')));
+  assert.ok(events.some((e) => e.type === 'track' && e.index === 3 && e.state === 'downloaded'));
+  assert.ok(events.some((e) => e.type === 'track' && e.index === 4 && e.state === 'failed'));
+
+  // the phone: everything with a file plays from the pack, and the YouTube songs keep their link and picture
+  const ph = await Pack.unpackLazy(await fs.openAsBlob(file));
+  const ps = Session.parse(ph.text);
+  assert.deepStrictEqual(ps.tracks.map((t) => [t.source, !!(t.packed && ph.songs.get(t.packed)), t.ytUrl || '']), [
+    ['lmm', true, ''],
+    ['device', true, ''],
+    ['device', true, 'https://music.youtube.com/watch?v=aaaaaaaaaaa'],
+    ['device', true, 'https://music.youtube.com/watch?v=bbbbbbbbbbb'],
+    ['youtube', false, ''],
+  ]);
+  assert.strictEqual(ps.tracks[3].thumbnail, 'https://i.ytimg.com/vi/bbbbbbbbbbb/hq.jpg');
+  assert.strictEqual(ps.tracks[1].noVocals, true);
+  assert.strictEqual(ps.project.name, 'Friday Mix');
+  assert.ok(Buffer.from(await ph.songs.get(ps.tracks[0].packed).arrayBuffer()).equals(fs.readFileSync(projSong)));
+
+  // the phone saves its pack again: every file it got goes back, project song copy included
+  const picked = new Map(ps.tracks.filter((t) => t.packed).map((t) => [Pack.key(t), ph.songs.get(t.packed)]));
+  const again = await Pack.pack(ps, picked, Session);
+  assert.strictEqual(again.packed, 4);
+  const back = path.join(dir, 'Back.lmmpack');
+  fs.writeFileSync(back, Buffer.from(await again.blob.arrayBuffer()));
+
+  // the desktop opens it: the files are used where they are, the project song is the project's again
+  const op = await songPack.open(back);
+  assert.strictEqual(op.unpacked, 0);
+  const t = op.session.tracks;
+  assert.deepStrictEqual(t.map((x) => x.source), ['lmm', 'local', 'local', 'local', 'youtube']);
+  assert.strictEqual(t[0].packed, undefined);
+  assert.deepStrictEqual(t.slice(1, 4).map((x) => x.path), [a, path.join(builtDir, '02 - YT Artist - Built Song.mp3'), fresh]);
+  assert.strictEqual(t[3].ytUrl, 'https://music.youtube.com/watch?v=bbbbbbbbbbb');
+
+  // saving a pack again, under another name, doesn't download the fresh song a second time
+  const ytdlp2 = fakeYtdlp({ 'https://music.youtube.com/watch?v=ccccccccccc': 'Video unavailable' });
+  const res2 = await songPack.save(path.join(dir, 'Other Name.lmmpack'), session, { ytdlp: ytdlp2, outputDir: out });
+  assert.deepStrictEqual(ytdlp2.calls, ['https://music.youtube.com/watch?v=ccccccccccc']);
+  assert.strictEqual(res2.packed, 4);
+});
+
+test('when YouTube downloads keep failing the same way, the rest stay links without trying each one', async () => {
+  const dir = tmpdir();
+  const tracks = [];
+  const bad = {};
+  for (let i = 0; i < 8; i++) {
+    const id = `song${i}xxxxxx`.slice(0, 11);
+    tracks.push({ source: 'youtube', url: `https://music.youtube.com/watch?v=${id}`, videoId: id, title: `Song ${i}` });
+    bad[tracks[i].url] = 'yt-dlp could not reach YouTube';
+  }
+  const ytdlp = fakeYtdlp(bad);
+  const res = await songPack.save(path.join(dir, 'Links.lmmpack'), Session.create('Links', tracks), { ytdlp });
+  assert.strictEqual(ytdlp.calls.length, 5);
+  assert.strictEqual(res.failed.length, 8);
+  assert.strictEqual(res.packed, 0);
+  const ps = Session.parse((await Pack.unpackLazy(await fs.openAsBlob(path.join(dir, 'Links.lmmpack')))).text);
+  assert.ok(ps.tracks.every((t) => t.source === 'youtube'));
+});
+
+test('stopping a pack save leaves no pack behind', async () => {
+  const dir = tmpdir();
+  const ctl = new AbortController();
+  const ytdlp = {
+    async download() {
+      ctl.abort();
+      throw new Error('killed');
+    },
+  };
+  const file = path.join(dir, 'Stop.lmmpack');
+  const s = Session.create('Stop', [{ source: 'youtube', url: 'https://music.youtube.com/watch?v=ddddddddddd', videoId: 'ddddddddddd', title: 'x' }]);
+  await assert.rejects(songPack.save(file, s, { ytdlp, signal: ctl.signal }), /Stopped/);
+  assert.ok(!fs.existsSync(file));
+});
+
+test('phone to desktop to phone: the phone gets back its own songs and the YouTube songs it added, as files', async () => {
+  const dir = tmpdir();
+  const yt = { source: 'youtube', url: 'https://music.youtube.com/watch?v=eeeeeeeeeee', videoId: 'eeeeeeeeeee', title: 'Phone Link', artist: 'YT' };
+  const { file } = await makePack(dir, [['Neon Harbor - Chrome Sunset.mp3', bytes(30000, 1)], ['Test Signal - Gridline Drive.mp4', bytes(40000, 2)]], [yt]);
+  const op = await songPack.open(file);   // the desktop opens the phone's pack
+  const ytdlp = fakeYtdlp();
+  const back = path.join(dir, 'For Phone.lmmpack');
+  const res = await songPack.save(back, op.session, { ytdlp });   // and saves one for the phone
+  assert.strictEqual(res.packed, 3);
+  assert.strictEqual(res.downloaded, 1);
+  const ph = await Pack.unpackLazy(await fs.openAsBlob(back));
+  const ps = Session.parse(ph.text);
+  assert.ok(ps.tracks.every((t) => t.source === 'device' && ph.songs.get(t.packed)));
+  assert.deepStrictEqual(ps.tracks.map((t) => t.filename), ['Neon Harbor - Chrome Sunset.mp3', 'Test Signal - Gridline Drive.mp4', 'YT - Phone Link [eeeeeeeeeee].mp3']);
+  assert.ok(Buffer.from(await ph.songs.get(ps.tracks[1].packed).arrayBuffer()).equals(bytes(40000, 2)));
+});

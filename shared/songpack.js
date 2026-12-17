@@ -2,8 +2,10 @@
 // desktop app gets the actual songs and doesn't have to hunt for copies of them.
 //
 // Inside the zip:
-//   session.lmmhelper        the session; each packed phone song has `packed: "songs/03 - Artist - Title.mp3"`
-//   songs/<n> - <filename>   the song files, stored as they are (music is already compressed, so no deflate)
+//   session.lmmhelper        the session; each packed song has `packed: "songs/03 - Artist - Title.mp3"`
+//   songs/<n> - <filename>   the song files, stored as they are (music is already compressed, so no deflate):
+//                            the phone's own songs, or from the desktop its songs, its downloaded YouTube songs
+//                            and copies of the songs in the Lazy Mixtape Maker project being edited
 //   covers/<key>.jpg         the cover pictures you chose in "Song info" (also kept inside the session itself;
 //                            these files are a second copy you can look at, and fill in if the session lacks one)
 //
@@ -200,10 +202,13 @@
     const missing = [];
     let n = 0;
     tracks.forEach((t, i) => {
-      if (t.source !== 'device') return;
+      // Songs already in a Lazy Mixtape Maker project go along only when a copy of their file is at hand (a pack
+      // from the desktop carries one so the phone can play them); the project itself still has them either way.
+      if (t.source !== 'device' && t.source !== 'lmm') return;
+      delete t.packed;
       const f = files.get(key(t));
       if (!f) {
-        missing.push(t);
+        if (t.source === 'device') missing.push(t);
         return;
       }
       t.packed = entryName(i, t.filename || f.name);
@@ -298,7 +303,9 @@
   }
 
   // The phone remembers picked files by name and size (track ids are made later and can change).
+  // A song in a Lazy Mixtape Maker project goes by its track id there.
   function key(t) {
+    if (t.source === 'lmm') return `lmm|${t.uid || ''}`;
     return `${t.filename || ''}|${Number(t.size) || 0}`;
   }
 
