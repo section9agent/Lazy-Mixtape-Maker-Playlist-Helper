@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('helper', {
   pickDir: (title) => call('dialog:pickDir', title),
   pickLmm: () => call('dialog:pickLmm'),
   saveSession: (s) => call('session:save', s),
+  savePack: (s) => call('pack:save', s),
   openSession: () => call('session:open'),
   build: (s) => call('build:start', s),
   stopBuild: () => call('build:stop'),

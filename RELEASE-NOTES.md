@@ -1,3 +1,11 @@
+## Lazy Mixtape Maker Playlist Helper 0.6.1
+
+- The desktop app has a new **Save pack** button: it saves a song pack (the playlist, song info, cover pictures and
+  your own song files) that the phone app opens with **Open session**. YouTube songs stay links. When the pack comes
+  back from the phone, songs still in their old place on the computer are used there, not copied again.
+- On Android, **Send to desktop** is now called **Save pack**, since it saves the song pack on the phone first and
+  then offers to share it. It works the same as before.
+
 ## Lazy Mixtape Maker Playlist Helper 0.6.0
 
 **Song info on every song, on both apps**

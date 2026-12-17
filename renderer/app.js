@@ -136,7 +136,7 @@
       t.textContent = '';
       const b = el('b', '', p.name || p.file);
       t.append('Editing the Lazy Mixtape Maker project ', b,
-        isDesktop ? '. Add, remove or drag songs, then press "Save to project".' : '. Change the songs, then press "Send to desktop" to save them into the project there.');
+        isDesktop ? '. Add, remove or drag songs, then press "Save to project".' : '. Change the songs, then press "Save pack" and open the pack on your computer to save them into the project.');
     }
   }
 
@@ -862,7 +862,7 @@
       state.tracks = state.tracks.filter((_, i) => !drop.has(i));
       renderTracks();
       saveDraft();
-      log(`Removed ${drop.size} duplicate${drop.size === 1 ? '' : 's'}.${state.project ? (isDesktop ? ' Press "Save to project" to change the mix.' : ' Press "Send to desktop" to save it into the project there.') : ''}`, 'good');
+      log(`Removed ${drop.size} duplicate${drop.size === 1 ? '' : 's'}.${state.project ? (isDesktop ? ' Press "Save to project" to change the mix.' : ' Press "Save pack" and open the pack on your computer to save it into the project.') : ''}`, 'good');
     }, { once: true });
     d.showModal();
   });
@@ -884,6 +884,13 @@
     const where = await H.saveSession(session(), (m, kind) => log(m, kind));
     if (where) log(`Session saved: ${where}`, 'good');
   }, e.currentTarget));
+  $('btnSavePack').addEventListener('click', (e) => guard(async () => {
+    if (!state.tracks.length) throw new Error('Add some songs first');
+    const r = await H.savePack(session());
+    if (!r) return;
+    log(`Song pack saved: ${r.file} (${r.packed} song file${r.packed === 1 ? '' : 's'}, ${window.HelperSongPack.sizeText(r.size)}). Copy it to the phone and open it with "Open session".`, 'good');
+    if (r.missing.length) log(`Not found on this computer, so not in the pack: ${r.missing.join(', ')}.`, 'err');
+  }, e.currentTarget));
   $('btnOpen').addEventListener('click', (e) => guard(async () => {
     // One button opens all three: a session, a song pack from the phone, or a project made in Lazy Mixtape Maker.
     const r = await H.openSession();
@@ -892,7 +899,7 @@
       const p = r.project;
       if (state.tracks.length && !confirm(`Open the Lazy Mixtape Maker project "${p.name}" in place of this list? Save this one first if you want to keep it.`)) return;
       enterProject(p);
-      log(`Opened the project "${p.name}" with ${p.tracks.length} songs. Add, remove or move songs, then ${isDesktop ? 'press "Save to project"' : 'press "Send to desktop" to save the changes into it on your computer'}.`, 'good');
+      log(`Opened the project "${p.name}" with ${p.tracks.length} songs. Add, remove or move songs, then ${isDesktop ? 'press "Save to project"' : 'press "Save pack" and open the pack on your computer to save the changes into it'}.`, 'good');
       return;
     }
     const s = r.session;
@@ -1110,10 +1117,11 @@
       $('dropZone').classList.add('hidden');
       $('tabFiles').textContent = 'Phone songs';
       $('btnAddFiles').textContent = 'Add songs or videos from this phone';
-      $('filesHint').textContent = 'Songs and music videos from this phone go to the computer in the song pack when you press "Send to desktop". MP3, WAV, FLAC, M4A and MP4, MKV, MOV, WEBM, AVI, M4V are used as they are.';
+      $('filesHint').textContent = 'Songs and music videos from this phone go to the computer in the song pack when you press "Save pack". MP3, WAV, FLAC, M4A and MP4, MKV, MOV, WEBM, AVI, M4V are used as they are.';
       document.querySelectorAll('.phone-only').forEach((x) => x.classList.remove('hidden'));
-      $('btnSave').textContent = 'Send to desktop';
-      log('Build your tracklist here, then press "Send to desktop" and open the session in the desktop app.');
+      $('btnSave').textContent = 'Save pack';
+      $('btnSave').title = 'Pack the playlist, song info and phone songs into one file, save it on this phone, then share it to your computer';
+      log('Build your tracklist here, then press "Save pack" and open the pack in the desktop app.');
     }
     state.settings = (await guard(() => H.getSettings())) || {};
     showOutDir();

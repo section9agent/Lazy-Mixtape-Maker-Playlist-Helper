@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { pipeline } = require('stream/promises');
-const { Transform } = require('stream');
+const { Transform, Readable } = require('stream');
 const Session = require('../shared/session');
 const Pack = require('../shared/songpack');
 const Names = require('../shared/names');
@@ -188,6 +188,24 @@ async function open(file, { dir, onEvent } = {}) {
       tracks.push(rest);
       continue;
     }
+    // A song this computer packed for the phone, still where it was: use it there.
+    if (t.computerPath && path.isAbsolute(t.computerPath)) {
+      let st = null;
+      try {
+        st = fs.statSync(t.computerPath);
+      } catch (e) {
+        st = null;
+      }
+      if (st && st.isFile() && st.size === entry.usize) {
+        reused++;
+        tracks.push({
+          id: t.id, source: 'local', title: t.title, artist: t.artist, album: t.album, duration: t.duration,
+          path: t.computerPath, filename: path.basename(t.computerPath), size: st.size,
+          infoEdited: t.infoEdited, cover: t.cover, noVocals: t.noVocals,
+        });
+        continue;
+      }
+    }
     // The song keeps the name it had on the phone ("03 - " is only there to keep names apart inside the pack).
     const inPack = path.basename(safe);
     const own = String(t.filename || '').split(/[\\/]/).pop();
@@ -232,4 +250,44 @@ async function open(file, { dir, onEvent } = {}) {
   };
 }
 
-module.exports = { readEntries, open, isPack, songsDirFor };
+// Saves a pack on the computer for the phone (or another computer): the session, its cover pictures and the
+// computer's own song files. Those songs go in as phone songs, so the phone can play them and pack them again.
+// YouTube songs stay links (the phone plays them from YouTube; the desktop downloads them).
+// Returns { file, packed, missing, size }; missing are songs whose file is no longer there (they stay as links to
+// this computer's file and the phone shows them as on the computer).
+async function save(file, session, { onProgress } = {}) {
+  const tracks = [];
+  const files = new Map();
+  const missing = [];
+  for (const t of session.tracks) {
+    let st = null;
+    if (t.source === 'local' && t.path) {
+      try {
+        st = fs.statSync(t.path);
+      } catch (e) {
+        st = null;
+      }
+    }
+    if (!st || !st.isFile()) {
+      if (t.source === 'local') missing.push(t.title || t.filename || t.path);
+      tracks.push(t);
+      continue;
+    }
+    const { path: where, fromPack, ...rest } = t;
+    const d = { ...rest, source: 'device', filename: path.basename(where), size: st.size, computerPath: where };
+    files.set(Pack.key(d), await fs.openAsBlob(where));
+    tracks.push(d);
+  }
+  const res = await Pack.pack({ ...session, tracks }, files, Session, onProgress);
+  const tmp = `${file}.saving-${process.pid}`;
+  try {
+    await pipeline(Readable.fromWeb(res.blob.stream()), fs.createWriteStream(tmp));
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+  return { file, packed: res.packed, missing, size: res.blob.size };
+}
+
+module.exports = { readEntries, open, save, isPack, songsDirFor };

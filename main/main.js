@@ -18,6 +18,8 @@ const songPack = require('./songpack');
 const LP = require('../shared/lmmproject');
 const Session = require('../shared/session');
 const { LOCAL_EXTS } = require('../shared/names');
+const Names = require('../shared/names');
+const Pack = require('../shared/songpack');
 const updates = require('./updates');
 
 const pkg = require('../package.json');
@@ -231,6 +233,25 @@ app.whenReady().then(() => {
     if (r.canceled) return null;
     fs.writeFileSync(r.filePath, Session.serialize(session), 'utf8');
     return r.filePath;
+  });
+  handle('pack:save', async (session) => {
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Save a song pack for the phone',
+      defaultPath: path.join(loadSettings().outputDir || app.getPath('documents'), `${Names.safeName(session.name || 'mixtape', 60)}${Pack.EXT}`),
+      filters: [{ name: 'Song pack', extensions: [Pack.EXT.slice(1)] }],
+    });
+    if (r.canceled) return null;
+    const stage = (text) => send('build:event', { type: 'stage', text });
+    let last = -1;
+    return songPack.save(r.filePath, session, {
+      onProgress: (done, total) => {
+        const pct = Math.floor((done / Math.max(total, 1)) * 100);
+        if (pct >= last + 25) {
+          last = pct;
+          stage(`Packing the song files… ${pct}%`);
+        }
+      },
+    });
   });
   const looksLikeProject = (text) => text.slice(0, 400).includes(`"${LP.FORMAT}"`);
   handle('session:open', async (file) => {

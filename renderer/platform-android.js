@@ -11,7 +11,7 @@
   const Pack = window.HelperSongPack;
   const Sp = window.HelperSpotify;
   const SI = window.HelperSongInfo;
-  // The song files picked since the app opened, so "Send to desktop" can pack them (see shared/songpack.js).
+  // The song files picked since the app opened, so "Save pack" can pack them (see shared/songpack.js).
   const picked = new Map();
   const SETTINGS_KEY = 'lmmh-settings';
 
@@ -216,7 +216,7 @@
     }
   }
 
-  // "Send to desktop": the playlist and the phone's own song files, packed into one file, saved on the phone,
+  // "Save pack": the playlist and the phone's own song files, packed into one file, saved on the phone,
   // then handed to Android's share menu.
   async function sendToDesktop(session, say) {
     const log = say || (() => {});

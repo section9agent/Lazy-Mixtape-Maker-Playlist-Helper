@@ -91,6 +91,9 @@
       // In a song pack (.lmmpack), where the phone put this song's file: always a plain file in songs/.
       const packed = str(t.packed);
       if (/^songs\/[^\\/\u0000-\u001f]+$/.test(packed) && !/^songs\/\.\.?$/.test(packed)) out.packed = packed;
+      // A song the desktop packed for the phone: where it was on that computer, so opening the pack there again
+      // uses the file where it is instead of a second copy.
+      if (t.computerPath) out.computerPath = str(t.computerPath);
     }
     return out;
   }

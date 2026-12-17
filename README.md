@@ -78,7 +78,7 @@ from YouTube Music or your files, take songs out, drag them into a new order, th
 - Close the project in Lazy Mixtape Maker before saving, or it could save over the changes.
 
 On the phone, **Open session** reads a `.lmm` you copied there, lets you plan the same changes, and
-**Send to desktop** passes them on. The desktop app asks where the project is, then you press **Save to project**.
+**Save pack** carries them to the computer. The desktop app asks where the project is, then you press **Save to project**.
 
 ## Song info and vocals
 
@@ -114,7 +114,7 @@ saved (MP3/FLAC, videos) is set on the computer, which does the downloading. The
 (Android's file picker only hands over files), so pick the files instead.
 
 1. On the phone, search YouTube Music, paste links, or add songs from the phone, and put them in order.
-2. Press **Send to desktop**. It packs the playlist, its song info and cover pictures, and the song files you added
+2. Press **Save pack**. It packs the playlist, its song info and cover pictures, and the song files you added
    from the phone into one `.lmmpack`
    file (an ordinary zip), saves it on the phone in **Documents/LMM Playlist Helper**, then opens Android's share
    menu so you can send it to your computer (Quick Share, Drive, email, USB, whatever's easiest).
@@ -128,6 +128,14 @@ Phone songs picked before the app was last closed, and not from a reopened pack,
 an app reopen a file later without asking again); the log says which. Add them again if you want them in the pack.
 Otherwise the computer looks for them in your **Music folders** (Settings) by artist, title and length: press
 **Find phone songs**. Anything not found can be picked by hand (click "not found") or removed.
+
+### Computer to phone
+
+**Save pack** on the desktop does the same the other way: it packs the playlist, song info, cover pictures and your
+own song files into a `.lmmpack`. Copy it to the phone and open it there with **Open session**; the songs come in as
+phone songs, so they play and go back in the next pack. YouTube songs stay links (the phone plays them from YouTube).
+When that pack comes back to the same computer, songs that are still where they were are used there instead of being
+copied again.
 
 ## Duplicates
 

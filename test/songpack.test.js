@@ -192,3 +192,54 @@ out.close()`, file, stripped]);
   assert.strictEqual((await songPack.open(stripped, { dir: path.join(dir, 's2') })).session.tracks[0].cover, key);
   assert.strictEqual(Session.parse((await Pack.unpackLazy(new Blob([fs.readFileSync(stripped)]))).text).tracks[0].cover, key);
 });
+
+test('the desktop saves a pack the phone can open, and opening it on the desktop again uses the files where they are', async () => {
+  const dir = tmpdir();
+  const music = path.join(dir, 'Music');
+  fs.mkdirSync(music);
+  const a = path.join(music, 'Neon Harbor - Chrome Sunset.mp3');
+  const b = path.join(music, 'Test Signal - Gridline Drive.mp4');
+  fs.writeFileSync(a, bytes(70000, 1));
+  fs.writeFileSync(b, bytes(90000, 2));
+  const KEY = '0123456789abcdef';
+  const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]).toString('base64');
+  const session = Session.create('Desk Mix', [
+    { source: 'local', path: a, title: 'Chrome Sunset', artist: 'Neon Harbor', duration: 16, infoEdited: true, cover: KEY, noVocals: true },
+    { source: 'youtube', url: 'https://music.youtube.com/watch?v=dQw4w9WgXcQ', videoId: 'dQw4w9WgXcQ', title: 'Linked', artist: 'YT' },
+    { source: 'local', path: b, title: 'Gridline Drive', artist: 'Test Signal', duration: 16 },
+    { source: 'local', path: path.join(music, 'gone.mp3'), title: 'Gone', artist: 'Nobody' },
+  ], {}, {}, null, { [KEY]: JPEG });
+  const file = path.join(dir, 'Desk Mix.lmmpack');
+  const res = await songPack.save(file, session);
+  assert.strictEqual(res.packed, 2);
+  assert.deepStrictEqual(res.missing, ['Gone']);
+  assert.deepStrictEqual(songPack.readEntries(file).map((e) => e.name),
+    ['session.lmmhelper', `covers/${KEY}.jpg`, 'songs/01 - Neon Harbor - Chrome Sunset.mp3', 'songs/03 - Test Signal - Gridline Drive.mp4']);
+
+  // the phone: songs come in as phone songs it can play and pack again, with their song info
+  const blob = await fs.openAsBlob(file);
+  const ph = await Pack.unpackLazy(blob);
+  const ps = Session.parse(ph.text);
+  assert.deepStrictEqual(ps.tracks.map((t) => [t.source, t.packed || '']),
+    [['device', 'songs/01 - Neon Harbor - Chrome Sunset.mp3'], ['youtube', ''], ['device', 'songs/03 - Test Signal - Gridline Drive.mp4'], ['local', '']]);
+  assert.strictEqual(ps.tracks[0].cover, KEY);
+  assert.strictEqual(ps.tracks[0].noVocals, true);
+  assert.strictEqual(ps.covers[KEY], JPEG);
+  assert.strictEqual(Buffer.from(await ph.songs.get(ps.tracks[0].packed).arrayBuffer()).equals(fs.readFileSync(a)), true);
+  // the phone packs it again (as it does on "Save pack"): where the songs were on the computer comes along
+  const again = await Pack.pack(ps, new Map(ps.tracks.filter((t) => t.packed).map((t) => [Pack.key(t), ph.songs.get(t.packed)])), Session);
+  const back = path.join(dir, 'Back.lmmpack');
+  fs.writeFileSync(back, Buffer.from(await again.blob.arrayBuffer()));
+
+  // the desktop again: the songs are still where they were, so nothing is unpacked
+  const op = await songPack.open(back);
+  assert.strictEqual(op.unpacked, 0);
+  assert.deepStrictEqual(op.session.tracks.filter((t) => t.source === 'local').map((t) => t.path), [a, b, path.join(music, 'gone.mp3')]);
+  assert.strictEqual(op.session.tracks[0].cover, KEY);
+  assert.ok(!fs.existsSync(songPack.songsDirFor(back)) || fs.readdirSync(songPack.songsDirFor(back)).length === 0);
+  // a song that moved on the computer is unpacked beside the pack as usual
+  fs.renameSync(b, b + '.moved');
+  const op2 = await songPack.open(back);
+  assert.strictEqual(op2.unpacked, 1);
+  assert.strictEqual(path.dirname(op2.session.tracks[2].path), songPack.songsDirFor(back));
+});
