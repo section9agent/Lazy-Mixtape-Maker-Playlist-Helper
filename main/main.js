@@ -4,7 +4,11 @@ const fs = require('fs');
 const path = require('path');
 const { Binaries } = require('./binaries');
 const { YtDlp } = require('./ytdlp');
-const { Library, readTags, localTrack, listMusic } = require('./library');
+const { Library, readTags, localTrack, listMusic, setFfmpeg } = require('./library');
+const web = require('./web');
+const preview = require('./preview');
+const Spotify = require('../shared/spotify');
+const YtMusic = require('../shared/ytmusic');
 const exporter = require('./exporter');
 const lmm = require('./lmm');
 const projectEdit = require('./projectedit');
@@ -27,6 +31,8 @@ const DEFAULTS = {
   musicDirs: [],
   numbered: true,
   bitrate: 320,
+  audioFormat: 'mp3',   // YouTube songs as 'mp3' or 'flac'
+  videos: 'video',      // music videos as 'video' (MP4) or 'audio' (their sound only)
   checkUpdates: true,
 };
 
@@ -83,6 +89,7 @@ app.whenReady().then(() => {
   bins = new Binaries({ bundledDir: bundledBin(), userDir: path.join(dataDir(), 'bin') });
   ytdlp = new YtDlp(bins);
   library = new Library(path.join(dataDir(), 'library-cache.json'));
+  setFfmpeg(bins.ffmpeg());
 
   handle('app:info', () => ({ name: 'Lazy Mixtape Maker Playlist Helper', version: pkg.version, platform: 'desktop', os: process.platform }));
   handle('settings:get', () => loadSettings());
@@ -107,13 +114,61 @@ app.whenReady().then(() => {
   });
 
   handle('yt:search', (q) => ytdlp.search(String(q || '').trim()));
-  handle('yt:resolve', (url) => ytdlp.resolve(String(url || '')));
+  // A pasted link: YouTube (one song, an album or a playlist, through yt-dlp) or a Spotify playlist / album /
+  // song, whose songs are then found on YouTube Music.
+  handle('yt:resolve', async (url) => {
+    url = String(url || '').trim();
+    if (Spotify.parseUrl(url)) {
+      const stage = (text) => send('build:event', { type: 'stage', text });
+      stage('Reading the Spotify list…');
+      const search = async (q) => {
+        try {
+          const found = YtMusic.parseSearch(await web.postJson(YtMusic.SEARCH_URL, YtMusic.searchBody(q, true)));
+          if (found.length) return found.slice(0, 8);
+        } catch (e) {
+          // YouTube Music's web API didn't answer: ask yt-dlp instead (slower)
+        }
+        return ytdlp.search(q, 8);
+      };
+      let shown = 0;
+      const res = await Spotify.resolve(url, {
+        getText: (u) => web.getText(u),
+        search,
+        onProgress: (done, total) => {
+          if (done === total || done - shown >= 10) {
+            shown = done;
+            stage(`Finding the Spotify songs on YouTube Music: ${done} of ${total}`);
+          }
+        },
+      });
+      const notes = [];
+      if (res.missing.length) {
+        notes.push(`Not found on YouTube Music (${res.missing.length}): ${res.missing.slice(0, 8).map((t) => `${t.artist} - ${t.title}`).join('; ')}${res.missing.length > 8 ? '; …' : ''}`);
+      }
+      // the notes come back with the songs, so they show in the log after the progress lines, not before
+      return { tracks: res.tracks, notes };
+    }
+    return ytdlp.resolve(url);
+  });
+
+  // ---- previews ----
+  let previewing = null;
+  handle('preview:get', async ({ track, projectFile } = {}) => {
+    if (previewing) previewing.abort();
+    const ctl = new AbortController();
+    previewing = ctl;
+    try {
+      return await preview.get(track, { ytdlp, ffmpeg: bins.ffmpeg(), projectFile, signal: ctl.signal });
+    } finally {
+      if (previewing === ctl) previewing = null;
+    }
+  });
 
   handle('local:pickFiles', async () => {
     const r = await dialog.showOpenDialog(win, {
       title: 'Add songs',
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: 'Music', extensions: LOCAL_EXTS.map((e) => e.slice(1)) }],
+      filters: [{ name: 'Music and music videos', extensions: LOCAL_EXTS.map((e) => e.slice(1)) }],
     });
     if (r.canceled) return [];
     return Promise.all(r.filePaths.map(async (f) => localTrack(await readTags(f))));
@@ -136,7 +191,7 @@ app.whenReady().then(() => {
     const r = await dialog.showOpenDialog(win, {
       title: 'Pick the file for this song',
       properties: ['openFile'],
-      filters: [{ name: 'Music', extensions: LOCAL_EXTS.map((e) => e.slice(1)) }],
+      filters: [{ name: 'Music and music videos', extensions: LOCAL_EXTS.map((e) => e.slice(1)) }],
     });
     return r.canceled ? null : localTrack(await readTags(r.filePaths[0]));
   });
@@ -212,7 +267,7 @@ app.whenReady().then(() => {
     building = new AbortController();
     try {
       const res = await exporter.build({
-        session: { ...session, settings: { ...session.settings, numbered: s.numbered, bitrate: s.bitrate } },
+        session: { ...session, settings: { ...session.settings, numbered: s.numbered, bitrate: s.bitrate, audioFormat: s.audioFormat, videos: s.videos } },
         parentDir: s.outputDir,
         ytdlp,
         ffmpeg: bins.ffmpeg(),
@@ -271,6 +326,8 @@ app.whenReady().then(() => {
         ytdlp,
         ffmpeg: bins.ffmpeg(),
         bitrate: s.bitrate,
+        audioFormat: s.audioFormat,
+        videos: s.videos,
         signal: building.signal,
         onEvent: (ev) => send('build:event', ev),
       });

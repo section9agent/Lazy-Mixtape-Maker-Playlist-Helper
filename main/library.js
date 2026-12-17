@@ -3,7 +3,25 @@ const fs = require('fs');
 const path = require('path');
 const { LOCAL_EXTS, extOf, bestMatch } = require('../shared/names');
 
+const { spawnSync } = require('child_process');
+
 let mm = null;
+let ffmpegPath = null;
+// Set once by main.js: used for the length of files the tag reader doesn't know (AVI videos, for one).
+function setFfmpeg(p) {
+  ffmpegPath = p || null;
+}
+
+function ffmpegDuration(file) {
+  if (!ffmpegPath) return 0;
+  try {
+    const r = spawnSync(ffmpegPath, ['-hide_banner', '-nostdin', '-i', file], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+    const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(r.stderr || '');
+    return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : 0;
+  } catch (e) {
+    return 0;
+  }
+}
 async function musicMetadata() {
   if (!mm) mm = await import('music-metadata');
   return mm;
@@ -22,6 +40,7 @@ async function readTags(file) {
   } catch (e) {
     // no readable tags: fall back to the file name
   }
+  if (!info.duration) info.duration = ffmpegDuration(file);
   if (!info.title) {
     const base = info.filename.replace(/\.[^.]+$/, '').replace(/^\d{1,3}\s*[-._)]\s*/, '');
     const m = /^(.+?)\s+-\s+(.+)$/.exec(base);
@@ -119,4 +138,4 @@ class Library {
   }
 }
 
-module.exports = { Library, readTags, localTrack, listMusic };
+module.exports = { Library, readTags, localTrack, listMusic, setFfmpeg };

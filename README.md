@@ -1,7 +1,7 @@
 # Lazy Mixtape Maker Playlist Helper
 
-A companion app for [Lazy Mixtape Maker](https://github.com/section9agent/Lazy-Mixtape-Maker). Pick songs from
-**YouTube Music** or **your own files**, put them in order, and the helper builds one folder that Lazy Mixtape Maker
+A companion app for [Lazy Mixtape Maker](https://github.com/section9agent/Lazy-Mixtape-Maker). Pick songs and music
+videos from **YouTube Music**, **Spotify playlists** or **your own files**, hear a preview, put them in order, and the helper builds one folder that Lazy Mixtape Maker
 opens straight away, with the songs in your order.
 
 There's a **desktop app** (Windows, macOS, Linux and Steam Deck) that does the downloading, and an **Android app** that
@@ -13,16 +13,39 @@ only plans: build the tracklist on your phone, send the session to your computer
 Neon Night Drive/
   01 - Kavinsky - Nightcall.mp3
   02 - Gunship - Tech Noir.flac
-  03 - Carpenter Brut - Turbo Killer.mp3
+  03 - Carpenter Brut - Turbo Killer.mp4      a music video stays a video
   Neon Night Drive.m3u8          the order, as plain file names (the folder can move or go to a friend)
   Neon Night Drive.lmmhelper     the helper's session, to change the list later
 ```
 
-- **YouTube songs** are saved as MP3 (320 kbps by default) with their cover art and tags.
-- **Your own songs** in MP3, WAV, FLAC or M4A are copied as they are. Other types (OGG, OPUS, AAC, WMA…) become MP3,
-  because those are the formats Lazy Mixtape Maker reads.
+- **YouTube songs** are saved as MP3 (320 kbps by default) or FLAC (Settings), with their cover art and tags.
+  FLAC keeps YouTube's sound without squeezing it a second time, but it can't add back detail YouTube already
+  dropped, and the files are about three times bigger.
+- **YouTube music videos** (official videos, live clips, fan uploads) are saved as MP4 video, up to 1080p, so Lazy
+  Mixtape Maker can show the picture. Settings can turn that off and keep only their sound. The helper tells songs
+  from videos the way YouTube Music does ("Song" or "Video"), and asks YouTube when it isn't sure.
+- **Your own songs and music videos** in MP3, WAV, FLAC, M4A, MP4, MKV, MOV, WEBM, AVI or M4V are copied as they
+  are. Other types (OGG, OPUS, AAC, WMA…) become MP3, because those are the formats Lazy Mixtape Maker reads.
 - **Build again** after changing the list: songs already in the folder are kept (even when their number changes), and
   songs you took off the list move into a `removed` folder instead of being deleted.
+
+## Links you can paste (both apps)
+
+- A **YouTube or YouTube Music** song, **playlist** or **album** link. Long playlists are read page by page.
+  Radio mixes and "Liked songs" are made per person by YouTube, so they can't be read.
+- A **Spotify** playlist, album or song link. Spotify doesn't let other apps download, so each song is looked up on
+  YouTube Music by artist, title and length (remixes, live and cover versions are avoided unless the title says so).
+  Songs with no good match are listed in the log instead of guessed.
+
+## Previews
+
+Press **▶** next to a song, in the search results or in the tracklist, to hear it first.
+
+- **Desktop:** your files play where they are (music videos show their picture). Types the window can't play, like
+  AVI or WMA, get a quick MP3 copy to listen to. YouTube songs are fetched as a small temporary copy, kept for a
+  while so they start at once next time.
+- **Phone:** songs from the phone play from the phone. YouTube songs play in YouTube's own player. A few videos are
+  blocked from playing inside other apps by their owners; the **YouTube Music** button opens them there.
 
 ## Using it with Lazy Mixtape Maker
 
@@ -59,7 +82,12 @@ On the phone, **Open session** reads a `.lmm` you copied there, lets you plan th
 
 ## Phone to computer
 
-1. On the phone, search YouTube Music or add songs from the phone, and put them in order.
+The phone app does everything the desktop app does except download and save into a mix: search, YouTube and
+Spotify links, previews, songs and music videos from the phone, duplicates, opening `.lmm` projects. How songs are
+saved (MP3/FLAC, videos) is set on the computer, which does the downloading. The phone can't add a whole folder
+(Android's file picker only hands over files), so pick the files instead.
+
+1. On the phone, search YouTube Music, paste links, or add songs from the phone, and put them in order.
 2. Press **Send to desktop**. It packs the playlist and the song files you added from the phone into one `.lmmpack`
    file (an ordinary zip), saves it on the phone in **Documents/LMM Playlist Helper**, then opens Android's share
    menu so you can send it to your computer (Quick Share, Drive, email, USB, whatever's easiest).
@@ -81,8 +109,6 @@ the same YouTube video, the same phone file, the same song twice in a mix, or th
 song you pick which copy to keep (each one shows where it comes from: YouTube, a file, the phone, or already in the
 mix), or **Keep them all**. Sure matches start on the first copy; same-title songs with very different lengths start
 on **Keep them all**, since they may be a remix or another take.
-
-The phone can add single YouTube song links. Album and playlist links work in the desktop app.
 
 ## Keeping YouTube working
 
@@ -125,10 +151,11 @@ cd android && ./gradlew assembleDebug
 
 - `renderer/`: the screens, plain HTML/CSS/JS, shared by both apps.
 - `shared/`: the session format, reading and rewriting Lazy Mixtape Maker projects (`lmmproject.js`), song packs
-  (`songpack.js`), the duplicate finder (`duplicates.js`), file naming and matching rules, and YouTube Music search parsing.
+  (`songpack.js`), the duplicate finder (`duplicates.js`), file naming and matching rules, YouTube Music search and
+  playlist reading (`ytmusic.js`) and Spotify lists matched to YouTube Music (`spotify.js`).
 - `main/`: the desktop app (Electron): yt-dlp, ffmpeg, copying files, building the folder, starting Lazy Mixtape Maker,
-  saving changes into a project through Lazy Mixtape Maker's command line (`projectedit.js`) and unpacking song packs
-  (`songpack.js`).
+  saving changes into a project through Lazy Mixtape Maker's command line (`projectedit.js`), unpacking song packs
+  (`songpack.js`) and previews (`preview.js`).
 - `test/lmm-real/`: tests that run the helper against Lazy Mixtape Maker's real session and plan code
   (set `LMM_SRC` to its source folder).
 - `renderer/platform-android.js` + `android-app/`: the Android app (Capacitor).

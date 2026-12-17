@@ -87,3 +87,48 @@ test('phone songs must be found on the computer first', async () => {
   const session = S.create('Mix', [{ source: 'device', filename: 'a.mp3', title: 'A' }]);
   await assert.rejects(exporter.build({ session, parentDir: os.tmpdir(), ytdlp: {}, ffmpeg }), /phone song/);
 });
+
+test('music videos stay videos, songs follow the format setting, and a format change downloads again', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lmmh-'));
+  const out = path.join(root, 'out');
+  const src = path.join(root, 'src');
+  fs.mkdirSync(out);
+  fs.mkdirSync(src);
+  // a music video file of your own is copied as it is
+  execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=160x90:rate=10:duration=1', '-f', 'lavfi', '-i', 'sine=duration=1',
+    '-shortest', '-c:v', 'mpeg4', '-c:a', 'aac', path.join(src, 'Band - Clip.mp4')]);
+  const calls = [];
+  const yt = {
+    download: async (url, work, o) => {
+      calls.push({ url, format: o.format, videos: o.videos, kind: o.kind });
+      fs.mkdirSync(work, { recursive: true });
+      const isVid = o.videos === 'video' && (o.kind || (url.endsWith('vvvvvvvvvvv') ? 'video' : 'song')) === 'video';
+      const f = path.join(work, url.slice(-11) + (isVid ? '.mp4' : o.format === 'flac' ? '.flac' : '.mp3'));
+      fs.writeFileSync(f, 'media');
+      return f;
+    },
+  };
+  const tracks = [
+    { source: 'youtube', videoId: 'vvvvvvvvvvv', title: 'Video', artist: 'A' },
+    { source: 'youtube', videoId: 'sssssssssss', title: 'Song', artist: 'B', kind: 'song' },
+    { source: 'local', path: path.join(src, 'Band - Clip.mp4'), title: 'Clip', artist: 'Band' },
+  ];
+  const res = await exporter.build({ session: S.create('Vids', tracks, { audioFormat: 'flac' }), parentDir: out, ytdlp: yt, ffmpeg });
+  assert.deepStrictEqual(res.failed, []);
+  const media = (d) => fs.readdirSync(d).filter((f) => /\.(mp3|flac|mp4)$/.test(f)).sort();
+  assert.deepStrictEqual(media(res.dir), ['01 - A - Video.mp4', '02 - B - Song.flac', '03 - Band - Clip.mp4']);
+  assert.match(fs.readFileSync(res.playlistFile, 'utf8'), /01 - A - Video\.mp4/);
+  const saved = S.parse(fs.readFileSync(res.sessionFile, 'utf8'));
+  assert.strictEqual(saved.tracks[0].kind, 'video', 'what was learned is kept');
+
+  // Same list again with MP3 wanted: the video is kept, the FLAC song is downloaded again as MP3.
+  const res2 = await exporter.build({ session: S.create('Vids', tracks, { audioFormat: 'mp3' }), parentDir: out, ytdlp: yt, ffmpeg });
+  assert.deepStrictEqual(media(res2.dir), ['01 - A - Video.mp4', '02 - B - Song.mp3', '03 - Band - Clip.mp4']);
+  assert.strictEqual(calls.length, 3);
+  assert.deepStrictEqual(fs.readdirSync(path.join(res2.dir, 'removed')), ['02 - B - Song.flac']);
+
+  // Only the sound of videos: the video becomes an MP3 too.
+  const res3 = await exporter.build({ session: S.create('Vids', tracks, { videos: 'audio' }), parentDir: out, ytdlp: yt, ffmpeg });
+  assert.ok(media(res3.dir).includes('01 - A - Video.mp3'));
+  fs.rmSync(root, { recursive: true, force: true });
+});

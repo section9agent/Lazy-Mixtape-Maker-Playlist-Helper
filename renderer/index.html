@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'; connect-src 'self' https:">
+        content="default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'; connect-src 'self' https:; media-src 'self' file: blob: https:; frame-src https://www.youtube-nocookie.com">
   <title>Lazy Mixtape Maker Playlist Helper</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -48,10 +48,10 @@
           <button type="submit" class="neon">Search</button>
         </form>
         <form id="linkForm" class="row">
-          <input id="linkBox" type="url" placeholder="…or paste a song, album or playlist link" autocomplete="off">
+          <input id="linkBox" type="url" placeholder="…or paste a YouTube or Spotify song, album or playlist link" autocomplete="off">
           <button type="submit">Add link</button>
         </form>
-        <div id="results" class="results"><p class="hint">Search YouTube Music, then press + to add a song to the mixtape.</p></div>
+        <div id="results" class="results"><p class="hint">Search YouTube Music, then press + to add a song to the mixtape, or ▶ to hear it first. Spotify playlists are matched song by song on YouTube Music.</p></div>
       </div>
 
       <div class="tabpage hidden" id="page-files">
@@ -59,8 +59,8 @@
           <button id="btnAddFiles" class="neon">Add songs</button>
           <button id="btnAddFolder">Add a folder</button>
         </div>
-        <div id="dropZone" class="dropzone">Drop songs or folders here</div>
-        <p class="hint" id="filesHint">Songs in MP3, WAV, FLAC and M4A are copied as they are. Other types (OGG, OPUS, AAC, WMA…) are turned into MP3.</p>
+        <div id="dropZone" class="dropzone">Drop songs, music videos or folders here</div>
+        <p class="hint" id="filesHint">Songs in MP3, WAV, FLAC and M4A and music videos in MP4, MKV, MOV, WEBM, AVI and M4V are copied as they are (Lazy Mixtape Maker mixes a video's sound and can show its picture). Other types (OGG, OPUS, AAC, WMA…) are turned into MP3.</p>
       </div>
     </section>
 
@@ -73,6 +73,16 @@
       </div>
       <ol id="tracklist" class="tracklist"></ol>
       <p id="emptyTape" class="hint center">No songs yet. Drag rows to change the order.</p>
+      <div id="player" class="player hidden" aria-live="polite">
+        <div class="player-head">
+          <span class="player-label">PREVIEW</span>
+          <span id="playerTitle" class="player-title"></span>
+          <button id="playerOpen" class="small ghost hidden" title="Open this song in YouTube Music">YouTube Music</button>
+          <button id="playerClose" class="small ghost" title="Stop the preview">✕</button>
+        </div>
+        <div id="playerMedia" class="player-media"></div>
+        <p id="playerNote" class="hint"></p>
+      </div>
     </section>
   </main>
 
@@ -96,7 +106,7 @@
   <dialog id="settingsDlg">
     <form method="dialog" class="dlg">
       <h2>Settings</h2>
-      <label class="field">Mixtape folders go in
+      <label class="field desktop-only">Mixtape folders go in
         <span class="row"><input id="setOutDir" type="text" readonly><button type="button" id="setOutDirBtn">Change</button></span>
       </label>
       <label class="field desktop-only">Lazy Mixtape Maker
@@ -106,10 +116,18 @@
         <ul id="setMusicDirs" class="dirlist"></ul>
         <button type="button" id="addMusicDir" class="small">Add folder</button>
       </div>
-      <label class="check"><input id="setNumbered" type="checkbox"> Number the files (01 - Artist - Title.mp3)</label>
-      <label class="field">MP3 quality for YouTube songs
+      <p class="hint phone-only hidden">The computer does the downloading, so how songs are saved (MP3 or FLAC, videos) is set in the desktop app.</p>
+      <label class="check desktop-only"><input id="setNumbered" type="checkbox"> Number the files (01 - Artist - Title.mp3)</label>
+      <label class="field desktop-only">YouTube songs are saved as
+        <select id="setFormat"><option value="mp3">MP3</option><option value="flac">FLAC (lossless copy, about 3× bigger)</option></select>
+      </label>
+      <label class="field desktop-only" id="bitrateField">MP3 quality for YouTube songs
         <select id="setBitrate"><option value="320">320 kbps (best)</option><option value="256">256 kbps</option><option value="192">192 kbps</option></select>
       </label>
+      <label class="field desktop-only">YouTube music videos
+        <select id="setVideos"><option value="video">Keep the video (MP4)</option><option value="audio">Just the sound (as MP3 or FLAC)</option></select>
+      </label>
+      <p class="hint desktop-only">YouTube's own sound is already compressed, so FLAC can't add detail back; it just avoids squeezing it a second time into MP3.</p>
       <label class="check"><input id="setUpdates" type="checkbox"> Check for new versions of this app</label>
       <div class="field desktop-only">YouTube downloader
         <span class="row"><span id="toolStatus" class="path">checking…</span><button type="button" id="updYtdlp">Update YouTube downloader</button></span>
@@ -149,14 +167,14 @@
     <form method="dialog" class="dlg about">
       <h2 class="logo-main">LAZY MIXTAPE MAKER</h2>
       <p class="logo-sub">// PLAYLIST HELPER <span id="aboutVersion"></span></p>
-      <p>A companion app for Lazy Mixtape Maker: gather songs from YouTube Music or your own files into one folder, in order, ready to mix.</p>
+      <p>A companion app for Lazy Mixtape Maker: gather songs and music videos from YouTube Music, Spotify playlists or your own files into one folder, in order, ready to mix.</p>
       <p class="credit">Coded by Claude &amp; Emmanuel Hoachlander</p>
       <h3>Open-source code used</h3>
       <ul class="credits">
         <li>Electron (MIT)</li>
         <li>yt-dlp (Unlicense): downloads from YouTube</li>
         <li>Deno (MIT): JavaScript engine yt-dlp uses for YouTube</li>
-        <li>FFmpeg (GPL/LGPL) via ffmpeg-static: MP3 conversion and cover art</li>
+        <li>FFmpeg (GPL/LGPL) via ffmpeg-static: MP3 and FLAC conversion, video merging and cover art</li>
         <li>music-metadata (MIT): reads song tags</li>
         <li>Capacitor (MIT): the Android app</li>
       </ul>
@@ -171,6 +189,7 @@
   <script src="../shared/names.js"></script>
   <script src="../shared/session.js"></script>
   <script src="../shared/ytmusic.js"></script>
+  <script src="../shared/spotify.js"></script>
   <script src="../shared/lmmproject.js"></script>
   <script src="../shared/songpack.js"></script>
   <script src="../shared/duplicates.js"></script>

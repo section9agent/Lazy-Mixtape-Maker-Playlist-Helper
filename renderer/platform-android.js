@@ -9,6 +9,7 @@
   const Y = window.HelperYtMusic;
   const N = window.HelperNames;
   const Pack = window.HelperSongPack;
+  const Sp = window.HelperSpotify;
   // The song files picked since the app opened, so "Send to desktop" can pack them (see shared/songpack.js).
   const picked = new Map();
   const SETTINGS_KEY = 'lmmh-settings';
@@ -35,6 +36,75 @@
     const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: data ? JSON.stringify(data) : undefined });
     if (!r.ok) throw new Error(`YouTube Music answered ${r.status}`);
     return r.json();
+  }
+
+  // A plain web page (Spotify's player page), as text.
+  async function getText(url) {
+    if (P.CapacitorHttp) {
+      const r = await P.CapacitorHttp.get({ url, headers: { 'Accept-Language': 'en' }, responseType: 'text' });
+      if (r.status < 200 || r.status >= 300) throw new Error(`${new URL(url).hostname} answered ${r.status}`);
+      return typeof r.data === 'string' ? r.data : JSON.stringify(r.data);
+    }
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`${new URL(url).hostname} answered ${r.status}`);
+    return r.text();
+  }
+
+  async function searchSongs(q) {
+    let tracks = Y.parseSearch(await http('POST', Y.SEARCH_URL, Y.searchBody(q, true)));
+    if (!tracks.length) tracks = Y.parseSearch(await http('POST', Y.SEARCH_URL, Y.searchBody(q, false)));
+    return tracks.slice(0, 20);
+  }
+
+  // A pasted link: a Spotify playlist / album / song (each song found on YouTube Music), a YouTube playlist or
+  // album, or one YouTube song. The same links the desktop app takes.
+  async function resolveLink(url, say) {
+    const log = say || (() => {});
+    if (Sp.parseUrl(url)) {
+      log('Reading the Spotify list…');
+      let shown = 0;
+      const res = await Sp.resolve(url, {
+        getText,
+        search: async (q) => (await searchSongs(q)).slice(0, 8),
+        onProgress: (done, total) => {
+          if (done === total || done - shown >= 10) {
+            shown = done;
+            log(`Finding the Spotify songs on YouTube Music: ${done} of ${total}`);
+          }
+        },
+      });
+      if (res.missing.length) {
+        log(`Not found on YouTube Music (${res.missing.length}): ${res.missing.slice(0, 8).map((t) => `${t.artist} - ${t.title}`).join('; ')}${res.missing.length > 8 ? '; …' : ''}`, 'err');
+      }
+      return res.tracks;
+    }
+    const list = Y.listFromUrl(url);
+    const id = Y.videoIdFromUrl(url);
+    if (list && !(list.unsupported && id)) {
+      log('Reading the playlist…');
+      const res = await Y.browseAll(url, (u, body) => http('POST', u, body), {
+        onProgress: (n) => log(`Reading the playlist… ${n} songs so far`),
+      });
+      return res.tracks;
+    }
+    if (!id) throw new Error("That doesn't look like a YouTube, YouTube Music or Spotify link");
+    const o = await oembed(id);
+    return [{ source: 'youtube', url: `https://music.youtube.com/watch?v=${id}`, videoId: id,
+      title: o.title || 'YouTube song', artist: N.cleanArtist(o.author_name || ''), thumbnail: o.thumbnail_url || '' }];
+  }
+
+  // Previews: a phone song plays from the phone; a YouTube song plays in YouTube's own embedded player.
+  async function preview(track) {
+    const t = track || {};
+    if (t.source === 'device') {
+      const f = picked.get(Pack.key(t));
+      if (!f) throw new Error('Add this song again from the phone to hear it (the phone only lets the app read songs picked since it was opened).');
+      return { url: URL.createObjectURL(f), video: N.isVideo(t.filename) };
+    }
+    if (t.source === 'youtube' && /^[\w-]{11}$/.test(t.videoId || '')) {
+      return { embed: `https://www.youtube-nocookie.com/embed/${t.videoId}?autoplay=1&playsinline=1&rel=0` };
+    }
+    throw new Error('This song is on the computer, so the phone can\'t play it.');
   }
 
   // A file picker that resolves with the files the person chose.
@@ -229,22 +299,11 @@
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
       return next;
     },
-    search: async (q) => {
-      let tracks = Y.parseSearch(await http('POST', Y.SEARCH_URL, Y.searchBody(q, true)));
-      if (!tracks.length) tracks = Y.parseSearch(await http('POST', Y.SEARCH_URL, Y.searchBody(q, false)));
-      return tracks.slice(0, 20);
-    },
-    resolve: async (url) => {
-      const id = Y.videoIdFromUrl(url);
-      if (!id) {
-        if (/[?&]list=/.test(url)) throw new Error('Playlist and album links work in the desktop app. On the phone, add their songs one by one.');
-        throw new Error("That doesn't look like a YouTube or YouTube Music song link");
-      }
-      const o = await oembed(id);
-      return [{ source: 'youtube', url: `https://music.youtube.com/watch?v=${id}`, videoId: id,
-        title: o.title || 'YouTube song', artist: N.cleanArtist(o.author_name || ''), thumbnail: o.thumbnail_url || '' }];
-    },
-    pickFiles: async () => Promise.all((await pick('audio/*', true)).map(deviceTrack)),
+    search: searchSongs,
+    resolve: resolveLink,
+    preview,
+    // Songs and music videos (Lazy Mixtape Maker reads MP4, MKV, MOV, WEBM, AVI and M4V too).
+    pickFiles: async () => Promise.all((await pick('audio/*,video/*', true)).map(deviceTrack)),
     pickFolder: unsupported,
     pickOneFile: unsupported,
     matchDevice: unsupported,

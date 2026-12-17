@@ -8,7 +8,9 @@
   // Formats Lazy Mixtape Maker reads as-is (lazy_mixtape_maker/audio_io.py). Anything else gets converted to MP3.
   const LMM_AUDIO_EXTS = ['.mp3', '.wav', '.flac', '.m4a'];
   const LMM_VIDEO_EXTS = ['.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v'];
-  const LOCAL_EXTS = [...LMM_AUDIO_EXTS, '.ogg', '.opus', '.aac', '.wma', '.aif', '.aiff', '.alac', '.ape', '.wv'];
+  // Songs and music videos you can add from your own files. Video is kept as video: Lazy Mixtape Maker mixes its
+  // sound and, in video exports, shows its picture.
+  const LOCAL_EXTS = [...LMM_AUDIO_EXTS, ...LMM_VIDEO_EXTS, '.ogg', '.opus', '.aac', '.wma', '.aif', '.aiff', '.alac', '.ape', '.wv'];
 
   function extOf(name) {
     const m = /\.[^./\\]+$/.exec(name || '');
@@ -18,6 +20,10 @@
   function lmmReads(name) {
     const e = extOf(name);
     return LMM_AUDIO_EXTS.includes(e) || LMM_VIDEO_EXTS.includes(e);
+  }
+
+  function isVideo(name) {
+    return LMM_VIDEO_EXTS.includes(extOf(name));
   }
 
   // A file name that is safe on Windows, macOS, Linux and SD cards (FAT32/exFAT).
@@ -118,6 +124,6 @@
 
   return {
     LMM_AUDIO_EXTS, LMM_VIDEO_EXTS, LOCAL_EXTS,
-    extOf, lmmReads, safeName, cleanArtist, displayName, trackFileName, m3u8, norm, matchScore, bestMatch, fmtTime,
+    extOf, lmmReads, isVideo, safeName, cleanArtist, displayName, trackFileName, m3u8, norm, matchScore, bestMatch, fmtTime,
   };
 });

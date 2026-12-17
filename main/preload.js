@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('helper', {
   openProjectInLmm: (file) => call('lmm:openProject', file),
   checkUpdates: () => call('updates:check'),
   openUrl: (u) => call('shell:openUrl', u),
+  preview: (track, projectFile) => call('preview:get', { track, projectFile }),
   onBuildEvent: (fn) => on('build:event', fn),
   onMatchProgress: (fn) => on('match:progress', fn),
 });

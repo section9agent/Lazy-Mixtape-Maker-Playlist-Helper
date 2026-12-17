@@ -15,7 +15,7 @@ test('a session survives saving and opening', () => {
   assert.strictEqual(back.tracks[0].url, 'https://music.youtube.com/watch?v=dQw4w9WgXcQ');
   assert.strictEqual(back.tracks[1].filename, 'a.flac');
   assert.strictEqual(back.tracks[2].source, 'device');
-  assert.deepStrictEqual(back.settings, { audioFormat: 'mp3', bitrate: 320, numbered: true });
+  assert.deepStrictEqual(back.settings, { audioFormat: 'mp3', bitrate: 320, numbered: true, videos: 'video' });
 });
 
 test('bad files are refused with a clear reason', () => {

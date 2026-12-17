@@ -49,6 +49,16 @@ function entryArtist(e) {
   return cleanArtist((list && list.join(', ')) || e.artist || e.creator || e.channel || e.uploader || '');
 }
 
+// Is this YouTube item an audio track ("song") or a music video? YouTube Music's audio tracks come from
+// auto-made "Artist - Topic" channels and start their description with "Provided to YouTube by". Everything
+// else (official videos, live clips, fan uploads) is a video. '' when there isn't enough to tell.
+function kindOf(e) {
+  const ch = String(e.channel || e.uploader || '');
+  if (/\s-\sTopic$/i.test(ch) || /^Provided to YouTube by/i.test(String(e.description || ''))) return 'song';
+  if (e.description != null || e.width || e.height || e.formats) return 'video';
+  return '';
+}
+
 // One yt-dlp JSON entry -> one song for the mixtape.
 function toTrack(e) {
   const id = e.id || '';
@@ -63,6 +73,7 @@ function toTrack(e) {
     album: e.album || '',
     duration: Number(e.duration) || 0,
     thumbnail: bestThumb(e),
+    ...(/\s-\sTopic$/i.test(String(e.channel || e.uploader || '')) ? { kind: 'song' } : {}),
   };
 }
 
@@ -118,12 +129,19 @@ class YtDlp {
     return tracksFromJson(await this._run(['--flat-playlist', '-J', '--no-warnings', url.trim()]));
   }
 
-  downloadArgs(url, workDir, { bitrate = 320 } = {}) {
+  // How to fetch one song. A music video (when videos are kept) comes as an MP4: H.264 picture up to 1080p
+  // where YouTube has it (the most widely readable kind) with AAC sound. Everything else becomes MP3 at the
+  // chosen quality, or FLAC. YouTube's own sound is already compressed (Opus or AAC), so FLAC can't add detail;
+  // it only skips a second round of MP3 compression, at about three times the size.
+  downloadArgs(url, workDir, { bitrate = 320, format = 'mp3', asVideo = false } = {}) {
+    const media = asVideo
+      ? ['-f', 'bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b', '--merge-output-format', 'mp4', '--embed-metadata']
+      : ['-f', 'bestaudio/best', '-x', '--audio-format', format === 'flac' ? 'flac' : 'mp3',
+        ...(format === 'flac' ? [] : ['--audio-quality', `${bitrate}K`]),
+        '--embed-metadata', '--embed-thumbnail', '--convert-thumbnails', 'jpg'];
     return [
       '--no-playlist', '--no-warnings', '--newline', '--progress', '--no-simulate',
-      '-f', 'bestaudio/best',
-      '-x', '--audio-format', 'mp3', '--audio-quality', `${bitrate}K`,
-      '--embed-metadata', '--embed-thumbnail', '--convert-thumbnails', 'jpg',
+      ...media,
       '--ffmpeg-location', this.bins.ffmpeg() || 'ffmpeg',
       '-o', path.join(workDir, '%(id)s.%(ext)s'),
       '--progress-template', 'download:[progress] %(progress._percent_str)s',
@@ -132,11 +150,24 @@ class YtDlp {
     ];
   }
 
-  // Download one song as MP3 into workDir. Returns the finished file's path.
-  async download(url, workDir, { bitrate = 320, onProgress, signal } = {}) {
+  // Asks YouTube what the item is (see kindOf).
+  async probeKind(url, signal) {
+    try {
+      return kindOf(JSON.parse(await this._run(['-J', '--no-playlist', '--no-warnings', url], { signal })));
+    } catch (e) {
+      if (signal && signal.aborted) throw e;
+      return '';
+    }
+  }
+
+  // Download one song into workDir: a music video as MP4 when `videos` is 'video', otherwise MP3 or FLAC.
+  // `kind` is what's already known about it ('song' / 'video' / ''); unknown ones are asked about first.
+  // Returns the finished file's path; its extension says what it became.
+  async download(url, workDir, { bitrate = 320, format = 'mp3', videos = 'video', kind = '', onProgress, signal } = {}) {
     fs.mkdirSync(workDir, { recursive: true });
+    if (videos === 'video' && !kind) kind = await this.probeKind(url, signal);
     let file = null;
-    await this._run(this.downloadArgs(url, workDir, { bitrate }), {
+    await this._run(this.downloadArgs(url, workDir, { bitrate, format, asVideo: videos === 'video' && kind === 'video' }), {
       signal,
       onLine: (line) => {
         const m = /^\[progress\]\s*([\d.]+)%/.exec(line);
@@ -145,9 +176,21 @@ class YtDlp {
         if (f) file = f[1].trim();
       },
     });
-    if (!file || !fs.existsSync(file)) throw new Error('yt-dlp finished but the MP3 file is missing');
+    if (!file || !fs.existsSync(file)) throw new Error('yt-dlp finished but the downloaded file is missing');
+    return file;
+  }
+
+  // A short-lived copy to listen to before adding: the sound only (small and quick), or YouTube's small
+  // 360p MP4 for a music video. Saved into `dir`; returns the file's path.
+  async preview(url, dir, { kind = '', signal } = {}) {
+    fs.mkdirSync(dir, { recursive: true });
+    const f = kind === 'video' ? '18/b[height<=480][ext=mp4]/bestaudio[ext=m4a]/bestaudio/b' : 'bestaudio[ext=m4a]/bestaudio/18/b';
+    const out = await this._run(['--no-playlist', '--no-warnings', '--no-simulate', '--no-part', '-f', f,
+      '-o', path.join(dir, 'preview-%(id)s-%(format_id)s.%(ext)s'), '--print', 'after_move:%(filepath)s', url], { signal });
+    const file = out.trim().split(/\r?\n/).pop();
+    if (!file || !fs.existsSync(file)) throw new Error('The preview could not be fetched from YouTube');
     return file;
   }
 }
 
-module.exports = { YtDlp, run, tracksFromJson, toTrack, searchUrl, isYoutubeUrl, lastError };
+module.exports = { YtDlp, run, tracksFromJson, toTrack, kindOf, searchUrl, isYoutubeUrl, lastError };

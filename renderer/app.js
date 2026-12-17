@@ -264,7 +264,7 @@
       img.loading = 'lazy';
       if (/^https:\/\//.test(t.thumbnail)) img.src = t.thumbnail;
       const txt = el('div', 'info');
-      txt.append(el('div', 'title', t.title || '(no title)'), el('div', 'sub', [N.cleanArtist(t.artist), t.album].filter(Boolean).join(' · ')));
+      txt.append(el('div', 'title', t.title || '(no title)'), el('div', 'sub', [N.cleanArtist(t.artist), t.album, t.kind === 'video' ? 'music video' : ''].filter(Boolean).join(' · ')));
       const add = el('button', 'add', have.has(key(t)) ? '✓' : '+');
       add.title = 'Add to the mixtape';
       if (have.has(key(t))) add.classList.add('added');
@@ -274,7 +274,7 @@
           add.classList.add('added');
         }
       });
-      row.append(img, txt, el('span', 'dur', t.duration ? N.fmtTime(t.duration) : ''), add);
+      row.append(img, txt, el('span', 'dur', t.duration ? N.fmtTime(t.duration) : ''), playButton(t), add);
       box.appendChild(row);
     }
   }
@@ -301,7 +301,9 @@
     const btn = e.submitter || $('linkForm').querySelector('button');
     guard(async () => {
       log('Reading the link…');
-      const list = await H.resolve(url);
+      const r = await H.resolve(url, (m, k) => log(m, k));
+      const list = Array.isArray(r) ? r : (r && r.tracks) || [];
+      ((r && r.notes) || []).forEach((n) => log(n));
       if (!list.length) throw new Error('No songs found at that link');
       addTracks(list);
       $('linkBox').value = '';
@@ -326,6 +328,92 @@
   document.addEventListener('dragover', (e) => e.preventDefault());
   document.addEventListener('drop', (e) => e.preventDefault());
 
+  // ---------- previews ----------
+  // One small player under the tracklist. Desktop: your files play where they are, YouTube songs are fetched
+  // as a small temporary copy. Phone: phone songs play from the phone, YouTube songs in YouTube's own player.
+  const player = { token: 0, url: '' };
+
+  function stopPreview() {
+    player.token++;
+    const box = $('playerMedia');
+    box.querySelectorAll('video').forEach((v) => {
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
+    });
+    box.textContent = '';
+    if (player.url && player.url.startsWith('blob:')) URL.revokeObjectURL(player.url);
+    player.url = '';
+    $('player').classList.add('hidden');
+    document.querySelectorAll('button.play.on').forEach((b) => b.classList.remove('on'));
+  }
+
+  function playButton(t) {
+    const b = el('button', 'play', '▶');
+    b.title = 'Hear a preview';
+    b.addEventListener('click', () => preview(t, b));
+    return b;
+  }
+
+  async function preview(t, btn) {
+    stopPreview();
+    const tok = player.token;
+    if (btn) btn.classList.add('on');
+    $('player').classList.remove('hidden');
+    $('playerTitle').textContent = N.displayName(t);
+    $('playerOpen').classList.toggle('hidden', !(t.source === 'youtube' && t.url));
+    $('playerOpen').onclick = () => H.openUrl(t.url);
+    const note = $('playerNote');
+    note.textContent = t.source === 'youtube' && isDesktop ? 'Fetching a short-lived copy from YouTube…' : 'Loading…';
+    let m;
+    try {
+      m = await H.preview(t, state.project && state.project.file);
+    } catch (e) {
+      if (tok === player.token) note.textContent = e.message || String(e);
+      return;
+    }
+    if (tok !== player.token) return;
+    note.textContent = '';
+    const box = $('playerMedia');
+    if (m.embed) {
+      const f = document.createElement('iframe');
+      f.src = m.embed;
+      f.allow = 'autoplay; encrypted-media; picture-in-picture';
+      f.referrerPolicy = 'strict-origin-when-cross-origin';
+      f.className = 'player-frame';
+      box.appendChild(f);
+      note.textContent = 'Playing in YouTube\'s own player. If it says the video can\'t be played here, use the YouTube Music button.';
+      return;
+    }
+    player.url = m.url;
+    const v = document.createElement('video');
+    v.controls = true;
+    v.autoplay = true;
+    v.playsInline = true;
+    v.className = 'player-video audio-only';
+    v.addEventListener('loadedmetadata', () => v.classList.toggle('audio-only', !v.videoWidth));
+    v.addEventListener('error', async () => {
+      if (tok !== player.token) return;
+      if (m.canConvert && !m.converted && H.preview) {
+        note.textContent = 'This file type doesn\'t play here as it is; making a quick MP3 copy to listen to…';
+        try {
+          const c = await H.preview({ ...t, convert: true }, state.project && state.project.file);
+          if (tok !== player.token) return;
+          m = { ...c, converted: true };
+          player.url = c.url;
+          v.src = c.url;
+          note.textContent = '';
+        } catch (e) {
+          if (tok === player.token) note.textContent = e.message || String(e);
+        }
+      } else note.textContent = 'This file can\'t be played here, but Lazy Mixtape Maker can still use it.';
+    });
+    v.src = m.url;
+    box.appendChild(v);
+  }
+
+  $('playerClose').addEventListener('click', stopPreview);
+
   // ---------- tracklist ----------
   let dragFrom = -1;
 
@@ -341,7 +429,9 @@
       const st = state.status[t.id] || (t.source === 'device' ? { cls: 'warn', text: 'on phone' } : state.project && t.source !== 'lmm' ? { cls: 'busy', text: 'new' } : null);
       const badgeText = { youtube: 'YT', local: 'FILE', device: 'PHONE', lmm: 'MIX' }[t.source];
       const info = el('div', 'info');
-      info.append(el('div', 'title', t.title || t.filename || '(no title)'), el('div', 'sub', N.cleanArtist(t.artist) || t.filename || ''));
+      const isVid = t.kind === 'video' || N.isVideo(t.path || t.filename || '');
+      info.append(el('div', 'title', t.title || t.filename || '(no title)'),
+        el('div', 'sub', [N.cleanArtist(t.artist) || t.filename || '', isVid ? 'video' : ''].filter(Boolean).join(' · ')));
       const rm = el('button', 'remove', '✕');
       rm.title = t.source === 'lmm' ? 'Take this song out of the mix' : 'Remove from the mixtape';
       rm.addEventListener('click', () => {
@@ -384,7 +474,7 @@
         handle.append(up, down);
       }
       li.append(handle, el('span', 'num', String(i + 1).padStart(2, '0')), el('span', 'badge ' + t.source, badgeText),
-        info, el('span', 'dur', t.duration ? N.fmtTime(t.duration) : ''), stEl, rm);
+        playButton(t), info, el('span', 'dur', t.duration ? N.fmtTime(t.duration) : ''), stEl, rm);
 
       li.addEventListener('dragstart', (e) => {
         dragFrom = i;
@@ -650,6 +740,9 @@
     $('setOutDir').value = s.outputDir || '';
     $('setNumbered').checked = s.numbered !== false;
     $('setBitrate').value = String(s.bitrate || 320);
+    $('setFormat').value = s.audioFormat === 'flac' ? 'flac' : 'mp3';
+    $('setVideos').value = s.videos === 'audio' ? 'audio' : 'video';
+    $('bitrateField').classList.toggle('hidden', !isDesktop || s.audioFormat === 'flac');
     $('setUpdates').checked = s.checkUpdates !== false;
     if (isDesktop) {
       $('setLmm').value = s.lmmPath || (await guard(() => H.findLmm())) || '';
@@ -696,6 +789,11 @@
   $('setNumbered').addEventListener('change', async (e) => { state.settings = await H.setSettings({ numbered: e.target.checked }); });
   $('setBitrate').addEventListener('change', async (e) => { state.settings = await H.setSettings({ bitrate: Number(e.target.value) }); });
   $('setUpdates').addEventListener('change', async (e) => { state.settings = await H.setSettings({ checkUpdates: e.target.checked }); });
+  $('setFormat').addEventListener('change', async (e) => {
+    state.settings = await H.setSettings({ audioFormat: e.target.value });
+    $('bitrateField').classList.toggle('hidden', e.target.value === 'flac');
+  });
+  $('setVideos').addEventListener('change', async (e) => { state.settings = await H.setSettings({ videos: e.target.value }); });
   $('updYtdlp').addEventListener('click', (e) => guard(async () => {
     $('toolStatus').textContent = 'downloading the newest yt-dlp…';
     const v = await H.updateYtdlp();
@@ -741,8 +839,9 @@
       document.querySelector('.outdir').classList.add('hidden');
       $('dropZone').classList.add('hidden');
       $('tabFiles').textContent = 'Phone songs';
-      $('btnAddFiles').textContent = 'Add songs from this phone';
-      $('filesHint').textContent = 'Phone songs are saved by artist and title. The desktop app finds the same songs in your music folders.';
+      $('btnAddFiles').textContent = 'Add songs or videos from this phone';
+      $('filesHint').textContent = 'Songs and music videos from this phone go to the computer in the song pack when you press "Send to desktop". MP3, WAV, FLAC, M4A and MP4, MKV, MOV, WEBM, AVI, M4V are used as they are.';
+      document.querySelectorAll('.phone-only').forEach((x) => x.classList.remove('hidden'));
       $('btnSave').textContent = 'Send to desktop';
       log('Build your tracklist here, then press "Send to desktop" and open the session in the desktop app.');
     }

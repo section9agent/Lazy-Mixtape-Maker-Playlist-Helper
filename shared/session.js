@@ -19,7 +19,10 @@
   //   lmm     - a track already in the Lazy Mixtape Maker project being edited (`project`); `uid` is its track id
   const SOURCES = ['youtube', 'local', 'device', 'lmm'];
 
-  const DEFAULT_SETTINGS = { audioFormat: 'mp3', bitrate: 320, numbered: true };
+  // audioFormat: what YouTube songs are saved as (mp3 or flac); videos: 'video' keeps music videos as MP4 video,
+  // 'audio' saves just their sound.
+  const DEFAULT_SETTINGS = { audioFormat: 'mp3', bitrate: 320, numbered: true, videos: 'video' };
+  const KINDS = ['song', 'video'];
 
   let counter = 0;
   function newId() {
@@ -53,6 +56,9 @@
       out.url = str(t.url);
       out.videoId = str(t.videoId);
       out.thumbnail = str(t.thumbnail);
+      // 'song' (YouTube Music's audio track) or 'video' (a music video); unknown until YouTube says.
+      if (KINDS.includes(t.kind)) out.kind = t.kind;
+      if (/^[A-Za-z0-9]{22}$/.test(str(t.spotifyId))) out.spotifyId = str(t.spotifyId);   // matched from a Spotify playlist
       if (!/^https:\/\/(music\.|www\.|m\.)?youtube\.com\/|^https:\/\/youtu\.be\//.test(out.url)) {
         if (/^[\w-]{11}$/.test(out.videoId)) out.url = `https://music.youtube.com/watch?v=${out.videoId}`;
         else throw new Error(`"${out.title || 'A song'}" has no YouTube link`);

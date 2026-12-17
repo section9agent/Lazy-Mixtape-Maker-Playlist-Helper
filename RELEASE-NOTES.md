@@ -1,3 +1,28 @@
+## Lazy Mixtape Maker Playlist Helper 0.5.0
+
+**Music videos**
+- Your own music videos (MP4, MKV, MOV, WEBM, AVI, M4V), the types Lazy Mixtape Maker uses, can now be added on both
+  apps, by file, folder or drag and drop. They're copied as they are.
+- YouTube music videos are downloaded as MP4 video (up to 1080p) so Lazy Mixtape Maker can show them. Songs stay
+  audio. The list marks each one "video" or not. Settings can keep only the sound of videos instead.
+
+**MP3 or FLAC**
+- A new setting picks how YouTube songs are saved: MP3 (320 kbps by default) or FLAC. Changing it and building again
+  downloads those songs again in the new format; the old files move to `removed`.
+
+**Playlists from YouTube and Spotify, on both apps**
+- Paste a YouTube or YouTube Music playlist or album link, or a Spotify playlist, album or song link, on the phone or
+  the computer. Spotify songs are matched on YouTube Music by artist, title and length; ones with no good match are
+  listed in the log.
+
+**Previews**
+- A **▶** button on every search result and every song in the tracklist plays a preview, in a small player under the
+  list (it stays on screen at the bottom on a phone). Music videos show their picture.
+
+**Android catches up**
+- The phone now takes YouTube playlists and albums, Spotify links, music videos from the phone and previews, the same
+  as the desktop. Download settings stay on the computer, which does the downloading.
+
 ## Lazy Mixtape Maker Playlist Helper 0.4.0
 
 **One Open button**

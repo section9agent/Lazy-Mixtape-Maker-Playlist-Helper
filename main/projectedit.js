@@ -69,7 +69,7 @@ function describe(beforeUids, items) {
   return { added, removed, moved, changed: added > 0 || removed > 0 || moved };
 }
 
-async function save({ file, expectHash, items, runLmm, ytdlp, ffmpeg, bitrate = 320, onEvent = () => {}, signal }) {
+async function save({ file, expectHash, items, runLmm, ytdlp, ffmpeg, bitrate = 320, audioFormat = 'mp3', videos = 'video', onEvent = () => {}, signal }) {
   const before = readProject(file);
   if (expectHash && before.hash !== expectHash) {
     throw new Error('The project has changed since you opened it (maybe it was saved in Lazy Mixtape Maker). Open it again, then make your changes.');
@@ -103,7 +103,9 @@ async function save({ file, expectHash, items, runLmm, ytdlp, ffmpeg, bitrate = 
       if (it.source === 'youtube') {
         fs.mkdirSync(songsDir, { recursive: true });
         const work = path.join(songsDir, '.downloading');
-        const got = await ytdlp.download(it.url, work, { bitrate, signal, onProgress: (pct) => onEvent({ type: 'progress', index, pct }) });
+        const got = await ytdlp.download(it.url, work, {
+          bitrate, format: audioFormat, videos, kind: it.kind || '', signal, onProgress: (pct) => onEvent({ type: 'progress', index, pct }),
+        });
         f = freeName(songsDir, names.safeName(label, 120), path.extname(got) || '.mp3');
         fs.renameSync(got, f);
         try { fs.rmSync(work, { recursive: true, force: true }); } catch (e) { /* leftovers are harmless */ }

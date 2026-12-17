@@ -1,7 +1,7 @@
 // Builds the mixtape folder Lazy Mixtape Maker opens:
 //
 //   My Mix/
-//     01 - Artist - Title.mp3     every song, numbered in mixtape order
+//     01 - Artist - Title.mp3     every song, numbered in mixtape order (MP3 or FLAC; music videos as MP4)
 //     My Mix.m3u8                 the order, as plain file names (portable)
 //     My Mix.lmmhelper            this helper's session, to change the song list later
 //
@@ -40,12 +40,20 @@ function sameSong(a, b) {
   return a && b && a.source === b.source && (a.url || a.path || a.id) === (b.url || b.path || b.id);
 }
 
+// What a YouTube song is saved as: a music video stays a video (MP4) unless only sound is wanted; songs are
+// MP3 or FLAC. A song whose kind isn't known yet is planned as sound, and renamed if it turns out a video.
+function youtubeExt(t, settings) {
+  if (t.kind === 'video' && settings.videos !== 'audio') return '.mp4';
+  return settings.audioFormat === 'flac' ? '.flac' : '.mp3';
+}
+
 // The file name of every song, in mixtape order (numbered, no two the same).
 function planFiles(tracks, settings) {
   const used = new Set();
   return tracks.map((t, i) => {
     let ext = '.mp3';
-    if (t.source !== 'youtube') {
+    if (t.source === 'youtube') ext = youtubeExt(t, settings);
+    else {
       const srcExt = names.extOf(t.path || t.filename);
       if (names.lmmReads(srcExt)) ext = srcExt;
     }
@@ -61,7 +69,7 @@ function planFiles(tracks, settings) {
 
 async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, signal }) {
   const settings = { ...Session.DEFAULT_SETTINGS, ...(session.settings || {}) };
-  const tracks = session.tracks;
+  const tracks = session.tracks.map((t) => ({ ...t }));
   if (!tracks.length) throw new Error('The mixtape has no songs yet');
   const unresolved = tracks.filter((t) => t.source === 'device');
   if (unresolved.length) {
@@ -80,6 +88,15 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
     previous = null;
   }
 
+  // What an earlier build learned about each YouTube item (song or video) still holds.
+  if (previous) {
+    for (const t of tracks) {
+      if (t.source !== 'youtube' || t.kind) continue;
+      const p = previous.tracks.find((x) => sameSong(x, t) && x.kind);
+      if (p) t.kind = p.kind;
+    }
+  }
+
   const files = planFiles(tracks, settings);
   const keyOf = (t) => `${t.source}|${t.url || t.path || t.id}`;
 
@@ -92,6 +109,8 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
       if (!p.file || !fs.existsSync(path.join(dir, p.file))) continue;
       const i = tracks.findIndex((t) => sameSong(t, p));
       if (i < 0 || files[i] === p.file || staged.has(keyOf(p))) continue;
+      // A different kind of file than wanted now (MP3 -> FLAC, say): not reused; it moves to "removed" below.
+      if (names.extOf(p.file) !== names.extOf(files[i])) continue;
       const tmp = path.join(work, `reuse-${staged.size}${names.extOf(p.file)}`);
       moveFile(path.join(dir, p.file), tmp);
       staged.set(keyOf(p), tmp);
@@ -104,7 +123,7 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
   for (let i = 0; i < tracks.length; i++) {
     if (signal && signal.aborted) throw new Error('Stopped');
     const t = tracks[i];
-    const dest = path.join(dir, files[i]);
+    let dest = path.join(dir, files[i]);
     const label = names.displayName(t);
     onEvent({ type: 'track', index: i, total: tracks.length, label, state: 'working' });
     try {
@@ -118,14 +137,28 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
       } else if (t.source === 'youtube') {
         const got = await ytdlp.download(t.url, work, {
           bitrate: settings.bitrate,
+          format: settings.audioFormat,
+          videos: settings.videos,
+          kind: t.kind || '',
           signal,
           onProgress: (pct) => onEvent({ type: 'progress', index: i, pct }),
         });
+        const gotExt = names.extOf(got);
+        if (gotExt && gotExt !== names.extOf(files[i])) {
+          // It turned out to be a music video (or the other way round): same name, the right extension.
+          let f = files[i].slice(0, -names.extOf(files[i]).length) + gotExt;
+          for (let n = 2; files.some((x, j) => j !== i && x.toLowerCase() === f.toLowerCase()); n++) {
+            f = files[i].slice(0, -names.extOf(files[i]).length) + ` (${n})` + gotExt;
+          }
+          files[i] = f;
+          dest = path.join(dir, f);
+        }
+        if (!t.kind && settings.videos !== 'audio') t.kind = names.isVideo(got) ? 'video' : 'song';
         moveFile(got, dest);
         onEvent({ type: 'track', index: i, label, state: 'downloaded' });
       } else {
         if (!fs.existsSync(t.path)) throw new Error(`The file is gone: ${t.path}`);
-        if (names.lmmReads(t.path)) fs.copyFileSync(t.path, dest);
+        if (names.lmmReads(t.path)) fs.copyFileSync(t.path, dest);   // music videos included, as they are
         else await convertToMp3(ffmpeg, t.path, dest, settings.bitrate, signal);
         onEvent({ type: 'track', index: i, label, state: names.lmmReads(t.path) ? 'copied' : 'converted' });
       }
@@ -157,7 +190,7 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
 
   const playlistFile = path.join(dir, folderName + '.m3u8');
   fs.writeFileSync(playlistFile, names.m3u8(session.name, done), 'utf8');
-  const out = Session.create(session.name, tracks, settings, session.app);
+  const out = Session.create(session.name, tracks, settings, session.app);   // tracks now know their kind
   out.created = session.created || out.created;
   out.tracks = out.tracks.map((t, i) => ({ ...t, file: done.find((d) => d.id === t.id) ? files[i] : '' }));
   fs.writeFileSync(sessionFile, JSON.stringify({ ...out, saved: new Date().toISOString() }, null, 2), 'utf8');
@@ -169,4 +202,4 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
   return { dir, playlistFile, sessionFile, done: done.length, failed };
 }
 
-module.exports = { build, planFiles, convertToMp3 };
+module.exports = { build, planFiles, youtubeExt, convertToMp3 };

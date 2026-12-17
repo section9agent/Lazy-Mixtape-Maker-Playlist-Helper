@@ -42,3 +42,10 @@ test('time format', () => {
   assert.strictEqual(N.fmtTime(65), '1:05');
   assert.strictEqual(N.fmtTime(3725), '1:02:05');
 });
+
+test('music video files Lazy Mixtape Maker can use are accepted and marked as videos', () => {
+  const N = require('../shared/names');
+  for (const ext of ['.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v', '.mp3', '.flac', '.wav', '.m4a']) assert.ok(N.LOCAL_EXTS.includes(ext), ext);
+  assert.strictEqual(N.isVideo('My Clip.MP4'), true);
+  assert.strictEqual(N.isVideo('song.flac'), false);
+});
