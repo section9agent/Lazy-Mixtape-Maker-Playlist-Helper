@@ -64,7 +64,9 @@ test('builds the folder, and rebuilding after a reorder downloads nothing again'
   assert.strictEqual(yt.calls.length, 2, 'no new downloads');
   const files2 = fs.readdirSync(res2.dir).filter((f) => /\.(mp3|flac)$/.test(f)).sort();
   assert.deepStrictEqual(files2, ['01 - YT Two - Second.mp3', '02 - Local Artist - Flac Song.flac', '03 - YT One - First.mp3']);
-  assert.deepStrictEqual(fs.readdirSync(path.join(res2.dir, 'removed')), ['03 - Oggy - Vorbis Song.mp3']);
+  // The dropped song's original is still where it was, so its converted copy is deleted, not piled in "removed".
+  assert.ok(!fs.existsSync(path.join(res2.dir, 'removed')));
+  assert.ok(!fs.readdirSync(res2.dir).some((f) => /Oggy/.test(f)));
   assert.ok(!fs.existsSync(path.join(res2.dir, '.downloading')));
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -125,7 +127,8 @@ test('music videos stay videos, songs follow the format setting, and a format ch
   const res2 = await exporter.build({ session: S.create('Vids', tracks, { audioFormat: 'mp3' }), parentDir: out, ytdlp: yt, ffmpeg });
   assert.deepStrictEqual(media(res2.dir), ['01 - A - Video.mp4', '02 - B - Song.mp3', '03 - Band - Clip.mp4']);
   assert.strictEqual(calls.length, 3);
-  assert.deepStrictEqual(fs.readdirSync(path.join(res2.dir, 'removed')), ['02 - B - Song.flac']);
+  // The FLAC was replaced by the MP3 and YouTube can give it again, so it is deleted.
+  assert.ok(!fs.existsSync(path.join(res2.dir, 'removed')));
 
   // Only the sound of videos: the video becomes an MP3 too.
   const res3 = await exporter.build({ session: S.create('Vids', tracks, { videos: 'audio' }), parentDir: out, ytdlp: yt, ffmpeg });

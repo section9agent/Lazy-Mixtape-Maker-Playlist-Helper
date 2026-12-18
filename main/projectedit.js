@@ -117,6 +117,7 @@ async function save({ file, expectHash, items, covers = {}, runLmm, ytdlp, ffmpe
       LP.applySongInfo(orig, infoEntries(orig, items, (i) => i.uid), covers);
       writeAtomic(file, LP.serialize(orig));
       const done = readProject(file);
+      tidyAfterSave(file, backup, path.join(path.dirname(file), 'songs'), [], []);
       return { ...what, backup, hash: done.hash, project: LP.summarize(done.doc) };
     } catch (e) {
       fs.copyFileSync(backup, file);
@@ -159,8 +160,19 @@ async function save({ file, expectHash, items, covers = {}, runLmm, ytdlp, ffmpe
           // (songs unpacked from a phone's song pack always move into the project, so it doesn't lean on the pack's folder)
           fs.mkdirSync(songsDir, { recursive: true });
           f = freeName(songsDir, path.basename(it.path, path.extname(it.path)), path.extname(it.path));
-          fs.copyFileSync(it.path, f);
-          onEvent({ type: 'track', index, label, state: 'copied' });
+          if (it.fromPack) {
+            // unpacked by the helper and only waiting for this: moved, so there's one copy
+            try {
+              fs.renameSync(it.path, f);
+            } catch (e) {
+              fs.copyFileSync(it.path, f);
+              fs.rmSync(it.path, { force: true });
+            }
+            onEvent({ type: 'track', index, label, state: 'moved' });
+          } else {
+            fs.copyFileSync(it.path, f);
+            onEvent({ type: 'track', index, label, state: 'copied' });
+          }
         } else {
           f = it.path;
         }
@@ -208,6 +220,7 @@ async function save({ file, expectHash, items, covers = {}, runLmm, ytdlp, ffmpe
     fix += LP.applySongInfo(final.doc, infoEntries(final.doc, items, (i) => (i.source === 'lmm' ? i.uid : newUid.get(i.id))), covers);
     if (fix) writeAtomic(file, LP.serialize(final.doc));
     const done = readProject(file);
+    tidyAfterSave(file, backup, songsDir, files, fresh.filter((x) => x.it.fromPack && x.it.path).map((x) => path.dirname(x.it.path)));
     return { ...what, backup, hash: done.hash, project: LP.summarize(done.doc) };
   } catch (e) {
     // a project that's half changed is worse than none: put the copy back
@@ -222,6 +235,50 @@ async function save({ file, expectHash, items, covers = {}, runLmm, ytdlp, ffmpe
     throw e;
   }
 }
+
+// After a save went through: only the newest backup of the project is kept (older helper backups of it are
+// deleted), and songs a pack unpacked into the project's "songs" folder that didn't go into the project are
+// deleted, so nothing is left taking up room.
+function tidyAfterSave(file, backup, songsDir, used, otherDirs = []) {
+  const ext = path.extname(file);
+  const stem = path.basename(file, ext);
+  const re = new RegExp(`^${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.backup-[\\dT-]+${ext.replace('.', '\\.')}$`);
+  try {
+    for (const n of fs.readdirSync(path.dirname(file))) {
+      const f = path.join(path.dirname(file), n);
+      if (re.test(n) && path.resolve(f) !== path.resolve(backup)) fs.rmSync(f, { force: true });
+    }
+  } catch (e) {
+    // older backups are only clutter
+  }
+  const keep = new Set(used.map((f) => path.resolve(f)));
+  const own = path.resolve(songsDir);
+  for (const d of new Set([own, ...otherDirs.map((x) => path.resolve(x))])) {
+    const list = songPackLib().unpackedList(d);
+    if (!list.length) continue;
+    try {
+      if (d === own) {
+        for (const n of list) {
+          const f = path.join(d, n);
+          if (!keep.has(path.resolve(f))) fs.rmSync(f, { force: true });
+        }
+        fs.rmSync(path.join(d, songPackLib().UNPACKED_LIST), { force: true });
+      } else {
+        // a "<pack> songs" folder beside the pack: the songs that went into the project moved out of it; the list
+        // keeps the rest (Build or a later save may still want them) and the folder goes once it's empty
+        const left = list.filter((n) => fs.existsSync(path.join(d, n)));
+        if (left.length) fs.writeFileSync(path.join(d, songPackLib().UNPACKED_LIST), JSON.stringify(left), 'utf8');
+        else {
+          fs.rmSync(path.join(d, songPackLib().UNPACKED_LIST), { force: true });
+          if (!fs.readdirSync(d).length) fs.rmdirSync(d);
+        }
+      }
+    } catch (e) {
+      // only clutter
+    }
+  }
+}
+const songPackLib = () => require('./songpack');
 
 // A mix saved in Lazy Mixtape Maker from a mixtape folder the helper built: put the song info chosen in the helper
 // (title, artist, cover, remove vocals) into it. A playlist can't carry covers or "remove vocals", so this is how

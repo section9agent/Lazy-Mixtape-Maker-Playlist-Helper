@@ -144,8 +144,22 @@ function songsDirFor(file) {
   return path.join(path.dirname(file), `${stem} songs`);
 }
 
+// The list of songs a pack put into a folder, kept in the folder until the songs have their place in the mixtape
+// (Build then deletes the ones that were taken off the list, so nothing is left lying around).
+const UNPACKED_LIST = '.unpacked-songs.json';
+
+function unpackedList(dir) {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(dir, UNPACKED_LIST), 'utf8'));
+    return Array.isArray(v) ? v.filter((x) => typeof x === 'string' && !/[\\/]/.test(x)) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
 // Opens a pack. Returns { session, dir, unpacked, reused, missing }.
-async function open(file, { dir, onEvent } = {}) {
+// dirFor(session) can choose where the songs go (the mixtape's own folder, say); otherwise beside the pack.
+async function open(file, { dir, dirFor, onEvent } = {}) {
   const entries = readEntries(file);
   const sessEntry = entries.find((e) => e.name === Pack.SESSION_ENTRY)
     || entries.find((e) => /(^|\/)[^/]+\.lmmhelper$/i.test(e.name));
@@ -167,7 +181,7 @@ async function open(file, { dir, onEvent } = {}) {
   }
   const session = Session.parse(Pack.mergeCovers(await readText(file, sessEntry), covers));
   const byName = new Map(entries.map((e) => [e.name, e]));
-  dir = dir || songsDirFor(file);
+  dir = dir || (dirFor && dirFor(session)) || songsDirFor(file);
 
   const wanted = session.tracks.filter((t) => t.source === 'device' && t.packed);
   let unpacked = 0;
@@ -242,6 +256,8 @@ async function open(file, { dir, onEvent } = {}) {
       if (onEvent) onEvent({ type: 'unpack', title: t.title || base, done: unpacked + reused, total: wanted.length });
       await extractTo(file, entry, dest);
       unpacked++;
+      const list = unpackedList(dir);
+      if (!list.includes(base)) fs.writeFileSync(path.join(dir, UNPACKED_LIST), JSON.stringify([...list, base]), 'utf8');
     }
     tracks.push({
       id: t.id, source: 'local', title: t.title, artist: t.artist, album: t.album, duration: t.duration,
@@ -323,7 +339,7 @@ function findDownload(dir, t, exts) {
 // uses the files where they are. A downloaded YouTube song also remembers its link and picture.
 // Returns { file, packed, downloaded, missing, failed, left, size, songsDir }: missing are your songs whose file is
 // gone, failed are YouTube songs that couldn't be downloaded (they stay links), left are songs with no file to send.
-async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, settings = {}, outputDir, signal } = {}) {
+async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, settings = {}, outputDir, signal, packs = [] } = {}) {
   const set = { ...Session.DEFAULT_SETTINGS, ...(session.settings || {}), ...settings };
   const songsDir = downloadsDir(outputDir, file);
   const work = path.join(songsDir, '.downloading');
@@ -338,8 +354,10 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
   let downloaded = 0;
   let giveUp = '';
   let fails = 0;
+  const findInPacks = fromPacks(packs);
+  const ALL_EXTS = ['.mp3', '.flac', '.m4a', '.mp4', '.webm', '.opus', '.ogg', '.wav'];
   const toFetch = session.tracks.filter((t) => t.source === 'youtube' && !built.get(t.videoId || t.url) && !findDownload(songsDir, t)).length;
-  if (toFetch) onEvent({ type: 'stage', text: `Downloading ${toFetch} YouTube song${toFetch === 1 ? '' : 's'} for the pack into ${songsDir}…` });
+  if (toFetch) onEvent({ type: 'stage', text: `Getting ${toFetch} YouTube song${toFetch === 1 ? '' : 's'} for the pack (from a pack saved earlier, or downloaded into ${songsDir})…` });
 
   for (let i = 0; i < session.tracks.length; i++) {
     if (stopped()) throw new Error('Stopped');
@@ -366,6 +384,21 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
       continue;
     } else if (t.source === 'youtube') {
       where = built.get(t.videoId || t.url) || findDownload(songsDir, t);
+      if (!where && /^[\w-]{11}$/.test(t.videoId || '')) {
+        // a pack saved earlier has it: taken out of that pack for a moment, not downloaded again
+        const hit = await findInPacks(t, ALL_EXTS);
+        if (hit) {
+          try {
+            fs.mkdirSync(songsDir, { recursive: true });
+            const ext = path.extname(hit.entry.name).toLowerCase();
+            const dest = path.join(songsDir, `${Names.safeName(Names.displayName(t), 140)} [${t.videoId}]${ext}`);
+            await extractTo(hit.file, hit.entry, dest);
+            where = dest;
+          } catch (e) {
+            where = null;
+          }
+        }
+      }
       if (where) onEvent({ type: 'track', index: i, label, state: 'kept' });
       else if (giveUp) failed.push({ title: label, error: giveUp });
       else {
@@ -422,7 +455,59 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
     fs.rmSync(tmp, { force: true });
     throw e;
   }
-  return { file, packed: res.packed, downloaded, missing, failed, left, size: res.blob.size, songsDir };
+  // The YouTube songs downloaded for the pack are in the pack now, which is the one copy that's needed: Build takes
+  // them out of it later (see fromPacks) instead of downloading them again. So the downloads are deleted.
+  let cleared = 0;
+  for (const t of tracks) {
+    const w = t.computerPath;
+    if (!t.ytUrl || !w || path.resolve(path.dirname(w)) !== path.resolve(songsDir) || !DOWNLOADED.test(path.basename(w))) continue;
+    try {
+      fs.rmSync(w);
+      cleared++;
+    } catch (e) {
+      // in use somewhere: left for next time
+    }
+  }
+  try {
+    if (fs.existsSync(songsDir) && !fs.readdirSync(songsDir).length) fs.rmdirSync(songsDir);
+  } catch (e) {
+    // not empty: other mixes' downloads
+  }
+  return { file, packed: res.packed, downloaded, missing, failed, left, size: res.blob.size, songsDir, cleared };
 }
 
-module.exports = { readEntries, open, save, isPack, songsDirFor, downloadsDir, findDownload, DOWNLOADS_DIR };
+// Finds YouTube songs inside saved packs, so Build can take them from there instead of downloading them again.
+// packFiles: packs saved on this computer, newest first. Returns find(track, exts) -> { file, entry } or null.
+function fromPacks(packFiles) {
+  const cache = new Map();
+  async function songsIn(file) {
+    if (cache.has(file)) return cache.get(file);
+    let out = [];
+    try {
+      const entries = readEntries(file);
+      const sessEntry = entries.find((e) => e.name === Pack.SESSION_ENTRY);
+      const sess = sessEntry && Session.parse(await readText(file, sessEntry));
+      const byName = new Map(entries.map((e) => [e.name, e]));
+      out = sess ? sess.tracks.filter((t) => t.ytUrl && t.packed && byName.has(t.packed) && byName.get(t.packed).method === 0)
+        .map((t) => ({ t, entry: byName.get(t.packed) })) : [];
+    } catch (e) {
+      out = [];
+    }
+    cache.set(file, out);
+    return out;
+  }
+  const vid = (u) => (/[?&]v=([\w-]{11})/.exec(u || '') || /youtu\.be\/([\w-]{11})/.exec(u || '') || [])[1] || '';
+  return async (t, exts) => {
+    const want = t.videoId || vid(t.url);
+    if (!want) return null;
+    for (const file of packFiles || []) {
+      if (!file || !fs.existsSync(file)) continue;
+      for (const x of await songsIn(file)) {
+        if (vid(x.t.ytUrl) === want && exts.includes(path.extname(x.t.packed).toLowerCase())) return { file, entry: x.entry };
+      }
+    }
+    return null;
+  };
+}
+
+module.exports = { readEntries, open, save, isPack, songsDirFor, downloadsDir, findDownload, fromPacks, extractTo, unpackedList, UNPACKED_LIST, DOWNLOADS_DIR };

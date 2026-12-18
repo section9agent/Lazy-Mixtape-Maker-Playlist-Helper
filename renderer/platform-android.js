@@ -102,7 +102,7 @@
     const mine = t.source === 'device' || t.source === 'lmm';
     const f = mine && picked.get(Pack.key(t));
     if (f) return { url: URL.createObjectURL(f), video: N.isVideo(t.filename || f.name || '') };
-    const kept = mine && keptUrl(Pack.key(t));
+    const kept = mine && await keptPlayable(Pack.key(t));
     if (kept) return { url: kept, video: N.isVideo(t.filename || '') };
     const vid = t.source === 'youtube' ? t.videoId : t.ytUrl && Y.videoIdFromUrl(t.ytUrl);
     if (/^[\w-]{11}$/.test(vid || '')) {
@@ -181,12 +181,13 @@
   // Where packs are kept on the phone: Documents/LMM Playlist Helper, so they can be sent again or opened later.
   const KEEP_DIR = 'LMM Playlist Helper';
 
-  // Writes a big Blob a few MB at a time, so the phone never holds the whole pack in memory.
+  // Writes a big Blob (or lazy source) a few MB at a time, so the phone never holds the whole pack in memory.
   async function writeBig(where, name, blob, onProgress) {
     const STEP = 3 * 1024 * 1024;   // a multiple of 3, so each piece is whole base64
     let uri = '';
     for (let off = 0; off === 0 || off < blob.size; off += STEP) {
-      const data = await base64Of(blob.slice(off, off + STEP));
+      const piece = blob.lazy ? new Blob([await blob.read(off, Math.min(off + STEP, blob.size))]) : blob.slice(off, off + STEP);
+      const data = await base64Of(piece);
       if (off === 0) uri = (await P.Filesystem.writeFile({ path: name, data, directory: where, recursive: true })).uri;
       else await P.Filesystem.appendFile({ path: name, data, directory: where });
       if (onProgress) onProgress(Math.min(off + STEP, blob.size), blob.size);
@@ -199,9 +200,13 @@
   // ---------- songs kept on the phone ----------
   // Android may close the app in the background (say, while you look something up in another app) and reload it
   // when you come back. A picked song is only a link the phone gave the app for this run, so after a reload it
-  // would be gone. So the app keeps its own copy of each phone song (and each song from an opened pack) in its
-  // private storage, and remembers which copy belongs to which song. Copies no song in the mixtape uses any more
-  // are removed the next time the app starts.
+  // would be gone. So every song the phone has for the mixtape lives in one of two places:
+  //   - a copy in the app's private storage, while you work (songs you add, songs from a pack saved elsewhere);
+  //   - inside the pack you saved with "Save pack", in Documents/LMM Playlist Helper. Once a pack is saved, its
+  //     songs are played and packed again straight from it, and the private copies are deleted, so the app
+  //     keeps nothing beyond the pack you saved.
+  // A pack the app saved itself opens with no copies at all. Copies that no song on the list uses any more are
+  // deleted when a pack is saved and when the app starts.
   const KEPT_KEY = 'lmmh-kept-songs';
   const KEPT_DIR = 'songs';
   const keepQueue = [];
@@ -243,10 +248,21 @@
     }
   }
 
+  // Part of a file in the phone's storage, as bytes.
+  async function readBytes(directory, path, offset, length) {
+    const r = await P.Filesystem.readFile({ path, directory, offset, length });
+    const data = typeof r.data === 'string' ? r.data : await base64Of(r.data);
+    const bytes = Pack.b64ToBytes(data);
+    if (bytes.length !== length) throw new Error('A song file on this phone is shorter than expected');
+    return bytes;
+  }
+
+  const delCopy = (path) => P.Filesystem.deleteFile({ path, directory: 'DATA' }).catch(() => {});
+
   function keepSong(key, file, name) {
     if (!(P.Filesystem && Cap && Cap.convertFileSrc)) return;
     const have = keptIndex()[key];
-    if (have && have.size === file.size) return;
+    if (have && have.size === file.size) return;   // a copy, or the saved pack, has it already
     if (keepQueue.some((q) => q.key === key)) return;
     keepQueue.push({ key, file, name: name || file.name || '' });
     keepTotal++;
@@ -260,12 +276,17 @@
       const { key, file, name } = keepQueue.shift();
       const path = keptName(key, name);
       try {
-        const uri = await writeBig('DATA', path, file);
-        const idx = keptIndex();
-        idx[key] = { path, uri, name, size: file.size, type: file.type || '' };
-        setKeptIndex(idx);
+        if (!(keptIndex()[key] && keptIndex()[key].pack)) {
+          const uri = await writeBig('DATA', path, file);
+          const idx = keptIndex();
+          if (idx[key] && idx[key].pack) await delCopy(path);   // saved into a pack meanwhile: no copy needed
+          else {
+            idx[key] = { path, uri, name, size: file.size, type: file.type || '' };
+            setKeptIndex(idx);
+          }
+        }
       } catch (e) {
-        await P.Filesystem.deleteFile({ path, directory: 'DATA' }).catch(() => {});
+        await delCopy(path);
         if (!keepSkipped) {
           note(`Couldn't keep a copy of "${name || 'a song'}" on this phone (${e.message || e}), so it plays only until the app is closed. Is the phone short of space?`, 'err');
           keepSkipped = true;
@@ -276,7 +297,7 @@
         lastNote = Date.now();
         note(keepQueue.length
           ? `Keeping the songs on this phone so they still play after you switch apps: ${keepDone} of ${keepTotal}`
-          : `Kept ${keepDone} song${keepDone === 1 ? '' : 's'} on this phone, so they play even after the app is closed.`, keepQueue.length ? '' : 'good');
+          : `Kept ${keepDone} song${keepDone === 1 ? '' : 's'} on this phone until you save a pack, so they play even after the app is closed.`, keepQueue.length ? '' : 'good');
       }
     }
     keepTotal = 0;
@@ -291,64 +312,139 @@
     keepSong(key, file, name);
   }
 
-  // The address the WebView can play a kept copy from, or null.
-  function keptUrl(key) {
+  // A kept song as a lazy source (see shared/songpack.js), read a few MB at a time when it's used.
+  function keptSource(key) {
     const k = keptIndex()[key];
-    return k && k.uri && Cap && Cap.convertFileSrc ? Cap.convertFileSrc(k.uri) : null;
+    if (!k || !P.Filesystem) return null;
+    const base = { lazy: true, size: k.size, type: k.type || '', name: k.name || '' };
+    if (k.pack) return { ...base, read: (a, b) => readBytes('DOCUMENTS', k.pack, k.start + a, Math.min(b, k.size) - a) };
+    return { ...base, read: (a, b) => readBytes('DATA', k.path, a, Math.min(b, k.size) - a) };
   }
 
-  // Every song file the phone has: picked this run, or kept from before. Kept copies are read only when needed.
-  async function allFiles(tracks) {
+  // Something the player can play for a kept song. A private copy streams from the app's storage; a song inside
+  // a saved pack is read out of the pack first.
+  let packPreviewUrl = '';
+  async function keptPlayable(key) {
+    const k = keptIndex()[key];
+    if (!k) return null;
+    if (!k.pack) return k.uri && Cap && Cap.convertFileSrc ? Cap.convertFileSrc(k.uri) : null;
+    const src = keptSource(key);
+    const parts = [];
+    const STEP = 3 * 1024 * 1024;
+    try {
+      for (let off = 0; off < src.size; off += STEP) parts.push(await src.read(off, Math.min(off + STEP, src.size)));
+    } catch (e) {
+      throw new Error(`This song was in the pack ${k.pack.split('/').pop()}, but the pack isn't there any more (or was changed). Open a pack with this song, or add the song again from the phone.`);
+    }
+    if (packPreviewUrl) URL.revokeObjectURL(packPreviewUrl);
+    packPreviewUrl = URL.createObjectURL(new Blob(parts, { type: k.type || '' }));
+    return packPreviewUrl;
+  }
+
+  // Every song file the phone has: picked this run, or kept (read only when the pack is built).
+  function allFiles(tracks) {
     const out = new Map(picked);
-    const idx = keptIndex();
     for (const t of tracks) {
       if (t.source !== 'device' && t.source !== 'lmm') continue;
       const k = Pack.key(t);
-      if (out.has(k) || !idx[k]) continue;
-      try {
-        const r = await fetch(keptUrl(k));
-        if (!r.ok) continue;
-        const b = await r.blob();
-        out.set(k, new File([b], idx[k].name || 'song', { type: idx[k].type || b.type }));
-      } catch (e) {
-        // a copy that can't be read is like no copy
-      }
+      if (out.has(k)) continue;
+      const src = keptSource(k);
+      if (src) out.set(k, src);
     }
     return out;
   }
 
-  // Removes kept copies that no song in the saved mixtape uses (run at start-up, so nothing is mid-copy).
-  async function pruneKept() {
-    if (!P.Filesystem) return;
+  // After a pack is saved in Documents: its songs are played from it from now on, and their copies are deleted.
+  async function adoptPack(rel, packSize, places) {
+    const idx = keptIndex();
+    const drop = [];
+    for (const [key, at] of places) {
+      const was = idx[key];
+      if (was && was.path) drop.push(was.path);
+      idx[key] = { pack: rel, packSize, start: at.start, size: at.size, name: (was && was.name) || '', type: (was && was.type) || '' };
+      picked.delete(key);   // a picked file may be a slice of a pack that was just replaced
+      const q = keepQueue.findIndex((x) => x.key === key);
+      if (q >= 0) keepQueue.splice(q, 1);
+    }
+    setKeptIndex(idx);
+    for (const p of drop) await delCopy(p);
+    return drop.length;
+  }
+
+  // Deletes copies (and forgets songs) that no song on the list uses. tracks: the list now, or the saved draft.
+  async function pruneKept(tracks) {
+    if (!P.Filesystem) return 0;
     if (keeping) {   // a copy is being made: look again later
       setTimeout(() => { pruneKept().catch(() => {}); }, 15000);
-      return;
+      return 0;
     }
     let used;
     try {
-      const txt = localStorage.getItem('lmmh-draft');
-      used = new Set(txt ? S.parse(txt).tracks.filter((t) => t.source === 'device' || t.source === 'lmm').map((t) => Pack.key(t)) : []);
+      if (!tracks) {
+        const txt = localStorage.getItem('lmmh-draft');
+        tracks = txt ? S.parse(txt).tracks : [];
+      }
+      used = new Set(tracks.filter((t) => t.source === 'device' || t.source === 'lmm').map((t) => Pack.key(t)));
     } catch (e) {
-      return;   // a draft that can't be read: keep everything
+      return 0;   // a draft that can't be read: keep everything
     }
     const idx = keptIndex();
     const keepPaths = new Set();
     for (const k of Object.keys(idx)) {
-      if (used.has(k)) keepPaths.add(idx[k].path);
-      else delete idx[k];
+      if (used.has(k)) {
+        if (idx[k].path) keepPaths.add(idx[k].path);
+      } else delete idx[k];
     }
     setKeptIndex(idx);
+    let n = 0;
     try {
       const list = await P.Filesystem.readdir({ path: KEPT_DIR, directory: 'DATA' });
       for (const f of list.files || []) {
-        const n = typeof f === 'string' ? f : f.name;
-        if (!keepPaths.has(`${KEPT_DIR}/${n}`)) await P.Filesystem.deleteFile({ path: `${KEPT_DIR}/${n}`, directory: 'DATA' }).catch(() => {});
+        const name = typeof f === 'string' ? f : f.name;
+        if (!keepPaths.has(`${KEPT_DIR}/${name}`)) {
+          await delCopy(`${KEPT_DIR}/${name}`);
+          n++;
+        }
       }
     } catch (e) {
       // no songs folder yet
     }
+    return n;
   }
-  setTimeout(() => { pruneKept().catch(() => {}); }, 4000);
+
+  // At start-up: copies nothing uses, a pack shared from the app's cache last time, a save that was cut short.
+  async function tidyUp() {
+    await pruneKept();
+    await clearOldCachePacks();
+    try {
+      const list = await P.Filesystem.readdir({ path: KEEP_DIR, directory: 'DOCUMENTS' });
+      for (const f of list.files || []) {
+        const name = typeof f === 'string' ? f : f.name;
+        if (/\.saving$/.test(name)) await P.Filesystem.deleteFile({ path: `${KEEP_DIR}/${name}`, directory: 'DOCUMENTS' }).catch(() => {});
+      }
+    } catch (e) {
+      // no packs saved yet
+    }
+  }
+  if (P.Filesystem) setTimeout(() => { tidyUp().catch(() => {}); }, 4000);
+
+  // Is this picked pack one the app saved itself in Documents/LMM Playlist Helper? Then its songs can be played
+  // from there, with no copies. Checked by name, size and the pack's last few KB.
+  async function ownPack(f) {
+    if (!P.Filesystem || !f.name) return '';
+    const rel = `${KEEP_DIR}/${f.name}`;
+    try {
+      const st = await P.Filesystem.stat({ path: rel, directory: 'DOCUMENTS' });
+      if (Number(st.size) !== f.size) return '';
+      const n = Math.min(4096, f.size);
+      const mine = await readBytes('DOCUMENTS', rel, f.size - n, n);
+      const theirs = new Uint8Array(await f.slice(f.size - n).arrayBuffer());
+      for (let i = 0; i < n; i++) if (mine[i] !== theirs[i]) return '';
+      return rel;
+    } catch (e) {
+      return '';
+    }
+  }
 
   async function clearOldCachePacks() {
     try {
@@ -369,9 +465,16 @@
         const asked = await P.Filesystem.requestPermissions().catch(() => null);
         if (!asked || asked.publicStorage !== 'granted') throw new Error('no storage permission');
       }
-      const uri = await writeBig('DOCUMENTS', `${KEEP_DIR}/${name}`, blob, progress);
-      return { uri, kept: `Documents/${KEEP_DIR}/${name}` };
+      // Written beside the old pack first, then put in its place: the old pack may hold songs this one is
+      // made from, and a save cut short never leaves a broken pack behind.
+      const rel = `${KEEP_DIR}/${name}`;
+      await writeBig('DOCUMENTS', `${rel}.saving`, blob, progress);
+      await P.Filesystem.deleteFile({ path: rel, directory: 'DOCUMENTS' }).catch(() => {});
+      await P.Filesystem.rename({ from: `${rel}.saving`, to: rel, directory: 'DOCUMENTS', toDirectory: 'DOCUMENTS' });
+      const { uri } = await P.Filesystem.getUri({ path: rel, directory: 'DOCUMENTS' });
+      return { uri, kept: `Documents/${rel}`, rel };
     } catch (e) {
+      await P.Filesystem.deleteFile({ path: `${KEEP_DIR}/${name}.saving`, directory: 'DOCUMENTS' }).catch(() => {});
       await clearOldCachePacks();
       const uri = await writeBig('CACHE', name, blob, progress);
       return { uri, kept: '' };
@@ -385,7 +488,7 @@
     const name = N.safeName(session.name || 'mixtape', 60) + Pack.EXT;
     const devices = session.tracks.filter((t) => t.source === 'device');
     let last = -1;
-    const res = await Pack.pack(session, await allFiles(session.tracks), S, (done, total) => {
+    const res = await Pack.pack(session, allFiles(session.tracks), S, (done, total) => {
       const pct = Math.floor((done / Math.max(total, 1)) * 100);
       if (pct >= last + 25) {
         last = pct;
@@ -405,7 +508,7 @@
       return name;
     }
     last = -1;
-    const { uri, kept } = await keepPack(name, res.blob, (done, total) => {
+    const { uri, kept, rel } = await keepPack(name, res.blob, (done, total) => {
       const pct = Math.floor((done / Math.max(total, 1)) * 100);
       if (res.blob.size > 8e6 && pct >= last + 20) {
         last = pct;
@@ -413,6 +516,12 @@
       }
     });
     log(kept ? `Saved on this phone in ${kept}.` : "This phone didn't allow saving to Documents, so the pack is only shared.", kept ? 'good' : 'err');
+    if (rel) {
+      // The pack is the one place the songs need to be now: play them from it, and delete the app's own copies.
+      const freed = await adoptPack(rel, res.blob.size, res.places);
+      const pruned = await pruneKept(session.tracks);
+      if (freed + pruned) log(`Cleared ${freed + pruned} song cop${freed + pruned === 1 ? 'y' : 'ies'} the app was keeping while you worked. The songs now play from the pack you saved.`);
+    }
     try {
       await P.Share.share({ title: session.name, text: 'Lazy Mixtape Maker playlist helper song pack', files: [uri], dialogTitle: 'Send the songs and playlist to your computer' });
     } catch (e) {
@@ -426,10 +535,28 @@
     const [f] = await pick('*/*', false);
     if (!f) return null;
     if (await Pack.isZip(f)) {
-      const { text, songs } = await Pack.unpackLazy(f);
+      const { text, songs, places } = await Pack.unpackLazy(f);
       const session = S.parse(text);
+      // A pack this app saved: its songs stay in it. Any other pack (one from the computer, say): copies are kept
+      // until you save a pack here.
+      const rel = await ownPack(f);
+      const inPack = new Map();
       for (const t of session.tracks) {
-        if ((t.source === 'device' || t.source === 'lmm') && t.packed && songs.has(t.packed)) remember(Pack.key(t), songs.get(t.packed), t.filename || t.packed);
+        if ((t.source !== 'device' && t.source !== 'lmm') || !t.packed || !songs.has(t.packed)) continue;
+        if (rel && places.has(t.packed)) {
+          picked.set(Pack.key(t), songs.get(t.packed));
+          inPack.set(Pack.key(t), places.get(t.packed));
+        } else remember(Pack.key(t), songs.get(t.packed), t.filename || t.packed);
+      }
+      if (inPack.size) {
+        const idx = keptIndex();
+        const drop = [];
+        for (const [key, at] of inPack) {
+          if (idx[key] && idx[key].path) drop.push(idx[key].path);
+          idx[key] = { pack: rel, packSize: f.size, start: at.start, size: at.size, name: (session.tracks.find((t) => Pack.key(t) === key) || {}).filename || '', type: '' };
+        }
+        setKeptIndex(idx);
+        for (const p of drop) await delCopy(p);
       }
       return { type: 'session', session };
     }

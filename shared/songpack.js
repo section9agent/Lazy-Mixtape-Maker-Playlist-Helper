@@ -90,11 +90,19 @@
     return (c ^ 0xffffffff) >>> 0;
   }
 
+  // A song can also be a "lazy" source instead of a Blob: { lazy: true, size, type, read(start, end) -> Uint8Array }.
+  // The phone uses these for songs it keeps in its own storage or inside a pack it saved, so a big mix is read a
+  // few MB at a time and never copied into memory or a temporary file.
+  async function bytesOf(src, start, end) {
+    if (src.lazy) return src.read(start, end);
+    return new Uint8Array(await src.slice(start, end).arrayBuffer());
+  }
+
   async function crcOfBlob(blob, onBytes) {
     const STEP = 4 * 1024 * 1024;
     let crc = 0;
     for (let off = 0; off < blob.size; off += STEP) {
-      const part = new Uint8Array(await blob.slice(off, off + STEP).arrayBuffer());
+      const part = await bytesOf(blob, off, Math.min(off + STEP, blob.size));
       crc = crcUpdate(crc, part);
       if (onBytes) onBytes(part.length);
     }
@@ -131,7 +139,9 @@
 
   // Builds the zip as a Blob. Files are referenced, not copied, so even a big pack doesn't fill the phone's memory;
   // each one is read once, in pieces, for its checksum. entries: [{ name, blob }]. onProgress(done, total) in bytes.
-  async function buildZip(entries, onProgress) {
+  // places (optional Map) gets entry name -> { start, size }: where each file's bytes sit in the zip.
+  // Returns a Blob, or a lazy source (see bytesOf) when any entry is one.
+  async function buildZip(entries, onProgress, places) {
     const enc = new TextEncoder();
     const now = dosTime(new Date());
     const total = entries.reduce((n, e) => n + e.blob.size, 0);
@@ -164,6 +174,7 @@
       v.setUint16(28, 0, true);
       h.set(name, 30);
       parts.push(h, e.blob);
+      if (places) places.set(e.name, { start: offset + h.length, size });
 
       const c = u8(46 + name.length);
       const cv = new DataView(c.buffer);
@@ -191,11 +202,42 @@
     ev.setUint16(10, entries.length, true);
     ev.setUint32(12, cdSize, true);
     ev.setUint32(16, offset, true);
-    return new Blob([...parts, ...central, end], { type: 'application/zip' });
+    const all = [...parts, ...central, end];
+    if (!all.some((x) => x.lazy)) return new Blob(all, { type: 'application/zip' });
+    return lazyJoin(all, 'application/zip');
   }
 
-  // Puts the songs the phone still has into a pack. files: Map of key(track) -> File.
-  // Returns { blob, packed, missing } where missing are phone songs that weren't picked since the app opened.
+  // Many pieces (bytes, Blobs, lazy sources) read as one lazy source.
+  function lazyJoin(pieces, type) {
+    const at = [];
+    let size = 0;
+    for (const x of pieces) {
+      const n = x instanceof Uint8Array ? x.length : x.size;
+      at.push({ x, from: size, to: size + n });
+      size += n;
+    }
+    return {
+      lazy: true,
+      size,
+      type,
+      async read(start, end) {
+        end = Math.min(end, size);
+        const out = new Uint8Array(Math.max(0, end - start));
+        for (const p of at) {
+          if (p.to <= start || p.from >= end) continue;
+          const a = Math.max(start, p.from) - p.from;
+          const b = Math.min(end, p.to) - p.from;
+          const got = p.x instanceof Uint8Array ? p.x.subarray(a, b) : await bytesOf(p.x, a, b);
+          out.set(got, p.from + a - start);
+        }
+        return out;
+      },
+    };
+  }
+
+  // Puts the songs the phone still has into a pack. files: Map of key(track) -> File (or a lazy source).
+  // Returns { blob, packed, missing, places }: missing are phone songs the phone has no file for; places is
+  // key(track) -> { start, size }, where each song's bytes sit in the pack (the phone plays them from there later).
   async function pack(session, files, Session, onProgress) {
     const tracks = session.tracks.map((t) => ({ ...t }));
     const entries = [];
@@ -218,8 +260,11 @@
     const text = Session.serialize({ ...session, tracks });
     entries.unshift(...coverEntries(Session.parse(text)));
     entries.unshift({ name: SESSION_ENTRY, blob: new Blob([text], { type: 'application/json' }) });
-    const blob = await buildZip(entries, onProgress);
-    return { blob, packed: n, missing };
+    const at = new Map();
+    const blob = await buildZip(entries, onProgress, at);
+    const places = new Map();
+    for (const t of tracks) if (t.packed && at.has(t.packed)) places.set(key(t), at.get(t.packed));
+    return { blob, packed: n, missing, places };
   }
 
   // ---------- zip reading (on the phone, to open a pack it saved or was sent) ----------
@@ -267,7 +312,7 @@
         if (typeof DecompressionStream === 'undefined') continue;
         data = await new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
       } else if (method !== 0) continue;
-      out.push({ name, size, crc, blob: data });
+      out.push({ name, size, crc, blob: data, start: method === 0 ? start : -1 });
     }
     return out;
   }
@@ -283,17 +328,21 @@
     }
     const prefix = sess.name.includes('/') ? sess.name.slice(0, sess.name.lastIndexOf('/') + 1) : '';
     const songs = new Map();
+    const places = new Map();   // entry name -> { start, size } for songs stored as they are (not compressed)
     const covers = new Map();
     for (const e of entries) {
       const n = e.name.startsWith(prefix) ? e.name.slice(prefix.length) : e.name;
-      if (safeSongEntry(n) && e.blob.size === e.size) songs.set(n, e.blob);
+      if (safeSongEntry(n) && e.blob.size === e.size) {
+        songs.set(n, e.blob);
+        if (e.start >= 0) places.set(n, { start: e.start, size: e.size });
+      }
       const c = COVER_ENTRY.exec(n);
       if (c && e.size <= 2 * 1024 * 1024 && e.blob.size === e.size) {
         const b = new Uint8Array(await e.blob.arrayBuffer());
         if (crcUpdate(0, b) === e.crc) covers.set(c[1], b);
       }
     }
-    return { text: mergeCovers(new TextDecoder('utf-8').decode(bytes), covers), songs, covers };
+    return { text: mergeCovers(new TextDecoder('utf-8').decode(bytes), covers), songs, covers, places };
   }
 
   async function isZip(blob) {
@@ -315,5 +364,5 @@
     return Math.max(1, Math.round(bytes / 1e3)) + ' KB';
   }
 
-  return { EXT, SESSION_ENTRY, SONG_DIR, COVER_DIR, COVER_ENTRY, LIMIT, coverEntries, mergeCovers, b64ToBytes, bytesToB64, crcUpdate, crcOfBlob, entryName, safeSongEntry, buildZip, pack, readZip, unpackLazy, isZip, key, sizeText };
+  return { EXT, SESSION_ENTRY, SONG_DIR, COVER_DIR, COVER_ENTRY, LIMIT, coverEntries, mergeCovers, b64ToBytes, bytesToB64, crcUpdate, crcOfBlob, bytesOf, lazyJoin, entryName, safeSongEntry, buildZip, pack, readZip, unpackLazy, isZip, key, sizeText };
 });

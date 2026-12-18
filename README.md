@@ -26,8 +26,10 @@ Neon Night Drive/
   from videos the way YouTube Music does ("Song" or "Video"), and asks YouTube when it isn't sure.
 - **Your own songs and music videos** in MP3, WAV, FLAC, M4A, MP4, MKV, MOV, WEBM, AVI or M4V are copied as they
   are. Other types (OGG, OPUS, AAC, WMA…) become MP3, because those are the formats Lazy Mixtape Maker reads.
-- **Build again** after changing the list: songs already in the folder are kept (even when their number changes), and
-  songs you took off the list move into a `removed` folder instead of being deleted.
+- **Build again** after changing the list: songs already in the folder are kept (even when their number changes).
+  Songs you took off the list are deleted from the folder when they can be got again (YouTube songs download again,
+  and your own songs are still where they always were). Only a song whose folder copy is the one copy left (a phone
+  song, say) moves into a `removed` folder instead, so nothing is lost.
 
 ## Links you can paste (both apps)
 
@@ -71,7 +73,7 @@ from YouTube Music or your files, take songs out, drag them into a new order, th
   analyse a new song, `edit ... replan` after the tracks are in the new order), so the result is the same as making
   the changes in Lazy Mixtape Maker. That's why Lazy Mixtape Maker has to be installed and set in **Settings**.
 - A copy of the project is saved beside it first (`My Mix.backup-<date>.lmm`). If anything goes wrong, the project
-  is put back exactly as it was.
+  is put back exactly as it was. Only the newest backup is kept; older ones from earlier saves are deleted.
 - New YouTube songs are saved in the project's `songs` folder. Your own files are copied there too when the project
   keeps its songs there (Lazy Mixtape Maker's "copy songs into the project" setting); otherwise they're used where
   they are.
@@ -118,19 +120,27 @@ saved (MP3/FLAC, videos) is set on the computer, which does the downloading. The
    from the phone into one `.lmmpack`
    file (an ordinary zip), saves it on the phone in **Documents/LMM Playlist Helper**, then opens Android's share
    menu so you can send it to your computer (Quick Share, Drive, email, USB, whatever's easiest).
-3. On the computer, **Open session** and pick the file. The songs are unpacked into a "<name> songs" folder beside
-   it and are ready to use.
+3. On the computer, **Open session** and pick the file. The songs are unpacked straight into the mixtape's own folder
+   (the one **Build** makes in your mixtapes folder, or the project's `songs` folder when the pack is a Lazy Mixtape
+   Maker project), so that folder is where the songs live from then on. **Build** (or saving into the project)
+   moves them into place there, not copies, and deletes any that you took off the list. If no mixtapes folder is set
+   yet, they're unpacked into a "<name> songs" folder beside the pack, and that folder is emptied and removed once
+   the songs have moved into the mixtape. The pack itself is never touched: keep it or delete it.
 
 **Open session** on the phone opens a saved `.lmmpack` again, with its songs, so you can keep changing the playlist
 and send it again. It also opens an older `.lmmhelper` file.
 
-The phone app keeps its own copy of every song you add from the phone and every song in a pack you open, in its
-private storage. So the songs still play, and still go into the next pack, after you switch to another app and come
-back, even if Android closed the app in the meantime, or after you restart the phone. Copies no song on the list
-uses any more are removed the next time the app starts. The copies take up as much room as the songs themselves
-(Settings > Apps > LMM Playlist Helper shows it; clearing the app's storage removes them, and the list too). If a
-copy couldn't be made, for example because the phone is full, the log says so and that song plays only until the app
-is closed. A song whose copy is gone can be added again; otherwise the computer looks for it in your
+While you work, the phone app keeps its own copy of every song you add from the phone and every song in a pack from
+the computer, in its private storage. So the songs still play, and still go into the next pack, after you switch to
+another app and come back, even if Android closed the app in the meantime, or after you restart the phone.
+
+Those copies are only there until you **Save pack**. Once the pack is saved, the app deletes its copies and plays the
+songs straight out of the saved pack in Documents/LMM Playlist Helper, so each song is on the phone once (as your
+original file, plus inside the pack). Opening a pack this phone saved makes no copies at all. Leave the pack where the
+app saved it: if you move or delete it, the songs that only it holds can't play until you open it again. When the app
+starts it also clears copies no song uses, a pack it shared from its cache last time and any save that was cut short.
+Your own song files are never touched. If a copy couldn't be made, for example because the phone is full, the log
+says so and that song plays only until the app is closed. A song whose copy is gone can be added again; otherwise the computer looks for it in your
 **Music folders** (Settings) by artist, title and length: press **Find phone songs**. Anything not found can be picked
 by hand (click "not found") or removed.
 
@@ -149,14 +159,15 @@ for every song into a `.lmmpack`, so everything plays on the phone. Copy it to t
 - **Your own songs** go in as they are.
 - **YouTube songs** go in as files too: the copy an earlier **Build** of the mixtape made, or downloaded right then
   (with the same MP3/FLAC/video settings as a build) into `YouTube downloads (playlist helper)` in the folder your
-  mixtape folders go in. Saving another pack doesn't download them again, and **Build** moves them into the mixtape
-  folder instead of downloading them again. The **Stop** button stops the downloading. A song YouTube won't give
+  mixtape folders go in. Once the pack is saved, those downloads are deleted, because the pack has them: saving
+  another pack, and **Build**, take them back out of the saved pack instead of downloading them again (as long as the
+  pack is still where you saved it; otherwise they're downloaded again). The **Stop** button stops the downloading. A song YouTube won't give
   (taken down, blocked, no internet) stays a link, and the log names it; save the pack again to retry.
 - **Songs already in a Lazy Mixtape Maker project** you're editing go in as a copy of the file the project uses, so the
   phone can play them. They stay the project's songs, so the mix keeps its settings for them.
 
 When that pack comes back to the same computer, songs that are still where they were are used there instead of being
-copied again; the rest are unpacked beside the pack.
+copied again; the rest are unpacked into the mixtape's own folder, as above.
 
 What can't travel: a YouTube song YouTube won't give the computer stays a link (the phone plays it from YouTube when
 it's online), and a phone song that was never packed and isn't on the computer stays listed without a file.

@@ -1031,7 +1031,8 @@
     const all = state.tracks.length;
     const list = (a) => a.slice(0, 10).join('; ') + (a.length > 10 ? `; and ${a.length - 10} more` : '');
     log(`Song pack saved: ${r.file} (${r.packed} of ${all} song file${all === 1 ? '' : 's'}, ${window.HelperSongPack.sizeText(r.size)}). Copy it to the phone and open it with "Open session".`, r.packed === all ? 'good' : '');
-    if (r.downloaded) log(`${r.downloaded} YouTube song${r.downloaded === 1 ? ' was' : 's were'} downloaded for the pack. ${r.downloaded === 1 ? 'It stays' : 'They stay'} in ${r.songsDir}, so saving another pack or building the mixtape folder won't download ${r.downloaded === 1 ? 'it' : 'them'} again.`);
+    if (r.downloaded) log(`${r.downloaded} YouTube song${r.downloaded === 1 ? ' was' : 's were'} downloaded for the pack.`);
+    if (r.cleared) log(`Cleared ${r.cleared} downloaded song${r.cleared === 1 ? '' : 's'} the helper was keeping, since the pack has ${r.cleared === 1 ? 'it' : 'them'} now. Building the mixtape folder takes ${r.cleared === 1 ? 'it' : 'them'} out of the pack instead of downloading again, as long as the pack stays where you saved it.`);
     if (r.failed.length) {
       const why = [...new Set(r.failed.map((f) => f.error))];
       log(`${r.failed.length} YouTube song${r.failed.length === 1 ? " couldn't be downloaded, so it's" : "s couldn't be downloaded, so they're"} in the pack as ${r.failed.length === 1 ? 'a link' : 'links'} (the phone plays ${r.failed.length === 1 ? 'it' : 'them'} from YouTube when it's online): ${list(r.failed.map((f) => f.title))}. ${why.length === 1 ? `Reason: ${why[0].replace(/\.?\s*$/, '.')}` : ''} Save the pack again to retry.`, 'err');
@@ -1092,7 +1093,7 @@
       if (!t) return;
       if (ev.type === 'progress') state.status[t.id] = { cls: 'busy', text: `${Math.round(ev.pct)}%` };
       else if (ev.type === 'track') {
-        const map = { tagged: ['ok', 'info added'], working: ['busy', '…'], kept: ['ok', 'ready'], downloaded: ['ok', 'downloaded'], copied: ['ok', 'copied'], converted: ['ok', 'converted'], analysing: ['busy', 'analysing'], added: ['ok', 'added'], failed: ['bad', 'failed'] };
+        const map = { tagged: ['ok', 'info added'], working: ['busy', '…'], kept: ['ok', 'ready'], downloaded: ['ok', 'downloaded'], copied: ['ok', 'copied'], moved: ['ok', 'moved in'], converted: ['ok', 'converted'], analysing: ['busy', 'analysing'], added: ['ok', 'added'], failed: ['bad', 'failed'] };
         const [cls, text] = map[ev.state] || ['', ev.state];
         state.status[t.id] = { cls, text };
         if (ev.state === 'failed') log(`${ev.label}: ${ev.error}`, 'err');
@@ -1120,11 +1121,19 @@
     try {
       const res = await H.build(session());
       state.lastBuild = res;
+      // Songs unpacked from a pack now live in the mixtape folder: the list follows them there.
+      for (const m of res.moved || []) {
+        const t = state.tracks.find((x) => x.id === m.id);
+        if (t) Object.assign(t, { path: m.path, filename: m.filename });
+      }
+      if ((res.moved || []).length) saveDraft();
       $('btnApplyInfo').classList.toggle('hidden', !state.tracks.some(S.hasInfo));
       $('btnShowFolder').classList.remove('hidden');
       $('btnOpenLmm').classList.remove('hidden');
       if (res.failed.length) log(`Done with problems: ${res.done} songs ready, ${res.failed.length} failed. Press Build again to retry the failed ones.`, 'err');
       else log(`Done: ${res.done} songs and the playlist are in ${res.dir}`, 'good');
+      if ((res.moved || []).length) log(`${res.moved.length} song${res.moved.length === 1 ? '' : 's'} from the song pack moved into the mixtape folder (moved, not copied, so there's only one copy).`);
+      if (res.deleted) log(`Deleted ${res.deleted} leftover file${res.deleted === 1 ? '' : 's'}: songs taken off the list, or spare copies. Nothing you can't get back: YouTube songs download again, and your own songs are still where they always were.`);
     } finally {
       setBuilding(false);
     }

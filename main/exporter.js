@@ -69,7 +69,26 @@ function planFiles(tracks, settings) {
   });
 }
 
-async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, signal }) {
+// Is this file one the helper made itself (a song unpacked from a song pack)? Those move into the mixtape folder;
+// your own song files are only ever copied.
+function owned(t) {
+  return t.source === 'local' && t.fromPack && t.path && fs.existsSync(t.path);
+}
+
+// Can a song taken off the list be got back without this file? YouTube songs download again; your own songs are
+// still where they were. If so, the folder's copy is deleted; if not (the only copy of a phone song, say), it's
+// kept in a "removed" folder.
+function gotElsewhere(t, dir) {
+  if (!t) return false;
+  if (t.source === 'youtube') return true;
+  if (t.source === 'local' && t.path && !t.fromPack) {
+    const inside = path.resolve(t.path).startsWith(path.resolve(dir) + path.sep);
+    return !inside && fs.existsSync(t.path);
+  }
+  return false;
+}
+
+async function build({ session, parentDir, ytdlp, ffmpeg, packs = [], onEvent = () => {}, signal }) {
   const settings = { ...Session.DEFAULT_SETTINGS, ...(session.settings || {}) };
   const tracks = session.tracks.map((t) => ({ ...t }));
   if (!tracks.length) throw new Error('The mixtape has no songs yet');
@@ -100,6 +119,7 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
   }
 
   const files = planFiles(tracks, settings);
+  const findInPacks = songPack.fromPacks(packs);
   const keyOf = (t) => `${t.source}|${t.url || t.path || t.id}`;
 
   // Songs from an earlier build that now sit at a different number are moved aside first and put back under
@@ -136,7 +156,7 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
       let fresh = true;
       let youtubeFile = null;
       // A local song whose own info you went back to: copy the original again rather than keep the old tags.
-      if (wasTagged && !sig && t.source === 'local' && fs.existsSync(t.path)) {
+      if (wasTagged && !sig && t.source === 'local' && !t.fromPack && fs.existsSync(t.path)) {
         if (staged.has(keyOf(t))) {
           fs.rmSync(staged.get(keyOf(t)), { force: true });
           staged.delete(keyOf(t));
@@ -161,6 +181,15 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
           const tmp = path.join(work, `cached${path.extname(cached)}`);
           moveFile(cached, tmp);
           youtubeFile = tmp;
+        } else {
+          // or in a song pack saved earlier (its downloads were cleared once they were in the pack)
+          const inPack = await findInPacks(t, ok);
+          if (inPack) {
+            fs.mkdirSync(work, { recursive: true });
+            const tmp = path.join(work, `from-pack${path.extname(inPack.entry.name)}`);
+            await songPack.extractTo(inPack.file, inPack.entry, tmp);
+            youtubeFile = tmp;
+          }
         }
         const got = youtubeFile || await ytdlp.download(t.url, work, {
           bitrate: settings.bitrate,
@@ -185,9 +214,20 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
         onEvent({ type: 'track', index: i, label, state: youtubeFile ? 'kept' : 'downloaded' });
       } else {
         if (!fs.existsSync(t.path)) throw new Error(`The file is gone: ${t.path}`);
-        if (names.lmmReads(t.path)) fs.copyFileSync(t.path, dest);   // music videos included, as they are
-        else await convertToMp3(ffmpeg, t.path, dest, settings.bitrate, signal);
-        onEvent({ type: 'track', index: i, label, state: names.lmmReads(t.path) ? 'copied' : 'converted' });
+        const mine = owned(t);
+        if (names.lmmReads(t.path)) {
+          // music videos included, as they are; a song unpacked from a pack moves in (it was only waiting here)
+          if (mine) moveFile(t.path, dest);
+          else fs.copyFileSync(t.path, dest);
+        } else {
+          await convertToMp3(ffmpeg, t.path, dest, settings.bitrate, signal);
+          if (mine) fs.rmSync(t.path, { force: true });
+        }
+        onEvent({ type: 'track', index: i, label, state: names.lmmReads(t.path) || mine ? (mine ? 'moved' : 'copied') : 'converted' });
+      }
+      if (t.source === 'local' && t.fromPack) {
+        t.path = dest;   // the mixtape folder's file is this song's file from now on
+        t.filename = path.basename(dest);
       }
       // your song info into the folder's copy of the file
       t.tagged = wasTagged && !fresh ? wasTagged : '';
@@ -210,22 +250,59 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
     }
   }
 
-  // Files from an earlier build that no longer belong to the mixtape (removed songs) would confuse anyone
-  // opening the folder, so they move into a "removed" folder instead of being deleted.
+  // Files from an earlier build that no longer belong to the mixtape (songs taken off the list, or a song saved as
+  // another kind of file now) are deleted when the song can be got again (see gotElsewhere). The only copy of a
+  // song goes into a "removed" folder instead, so nothing that can't be got back is lost.
   const removed = path.join(dir, 'removed');
   const keep = new Set(files.map((f) => f.toLowerCase()));
   const toRemove = [];
   if (previous) {
     for (const p of previous.tracks) {
       const f = p.file && path.join(dir, p.file);
-      if (f && !keep.has(p.file.toLowerCase()) && fs.existsSync(f)) toRemove.push([f, p.file]);
+      if (f && !keep.has(p.file.toLowerCase()) && fs.existsSync(f)) toRemove.push([f, p.file, p]);
     }
   }
   let n = 0;
-  for (const tmp of staged.values()) toRemove.push([tmp, `unused-${++n}${names.extOf(tmp)}`]);
-  for (const [src, name] of toRemove) {
+  for (const [k, tmp] of staged) toRemove.push([tmp, `unused-${++n}${names.extOf(tmp)}`, previous && previous.tracks.find((p) => keyOf(p) === k)]);
+  let deleted = 0;
+  for (const [src, name, was] of toRemove) {
+    const now = was && tracks.find((t) => sameSong(t, was));
+    if (gotElsewhere(was, dir) || (now && done.some((d) => d.id === now.id))) {
+      fs.rmSync(src, { force: true });
+      deleted++;
+      continue;
+    }
     fs.mkdirSync(removed, { recursive: true });
     moveFile(src, path.join(removed, name));
+  }
+  // Songs a pack unpacked (here, or in a "<name> songs" folder beside the pack) that were taken off the list
+  // before they got their place in the mixtape are deleted; a "<name> songs" folder left empty goes too.
+  const using = new Set(tracks.map((t) => t.path && path.resolve(t.path)));
+  const unpackDirs = new Set([path.resolve(dir), ...session.tracks.filter((t) => t.fromPack && t.path).map((t) => path.resolve(path.dirname(t.path)))]);
+  for (const d of unpackDirs) {
+    const list = songPack.unpackedList(d);
+    const here = d === path.resolve(dir);
+    for (const name of list) {
+      const f = path.join(d, name);
+      if ((here && keep.has(name.toLowerCase())) || using.has(path.resolve(f)) || !fs.existsSync(f)) continue;
+      fs.rmSync(f, { force: true });
+      deleted++;
+    }
+    const left = list.filter((name) => fs.existsSync(path.join(d, name)) && !(here && keep.has(name.toLowerCase())));
+    try {
+      if (left.length) fs.writeFileSync(path.join(d, songPack.UNPACKED_LIST), JSON.stringify(left), 'utf8');
+      else fs.rmSync(path.join(d, songPack.UNPACKED_LIST), { force: true });
+      if (!here && !fs.readdirSync(d).length) fs.rmdirSync(d);
+    } catch (e) {
+      // gone already, or still in use
+    }
+  }
+  // The YouTube download cache, once the build has moved everything out of it.
+  try {
+    const cache = songPack.downloadsDir(parentDir);
+    if (fs.existsSync(cache) && !fs.readdirSync(cache).length) fs.rmdirSync(cache);
+  } catch (e) {
+    // still holds other mixes' downloads
   }
 
   const playlistFile = path.join(dir, folderName + '.m3u8');
@@ -239,7 +316,9 @@ async function build({ session, parentDir, ytdlp, ffmpeg, onEvent = () => {}, si
   } catch (e) {
     // leftovers in .downloading are harmless
   }
-  return { dir, playlistFile, sessionFile, done: done.length, failed };
+  // Where each song unpacked from a pack lives now (the app's list follows it there).
+  const moved = tracks.filter((t, i) => t.fromPack && t.path && session.tracks[i].path !== t.path).map((t) => ({ id: t.id, path: t.path, filename: t.filename }));
+  return { dir, playlistFile, sessionFile, done: done.length, failed, moved, deleted };
 }
 
 module.exports = { build, planFiles, youtubeExt, convertToMp3 };

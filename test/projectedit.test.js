@@ -99,6 +99,8 @@ test('save: removes, adds and reorders through Lazy Mixtape Maker, with a backup
   fs.writeFileSync(song, 'x');
   const { hash } = pe.readProject(file);
   const log = [];
+  const older = path.join(dir, 'Mix.backup-20260101-101010.lmm');   // a backup from an earlier save
+  fs.writeFileSync(older, fs.readFileSync(file));
   const newTrack = S.cleanTrack({ id: 'k1', source: 'local', path: song, title: 'New One', artist: 'Elsewhere' });
   const res = await pe.save({ file, expectHash: hash, items: items(file, ['u2', 'u0']).concat([newTrack], items(file, ['u3'])), runLmm: fakeLmm(log) });
   assert.deepStrictEqual(log, [`add ${path.join(dir, 'songs', 'Elsewhere - New One.mp3')}`, 'replan']);
@@ -110,6 +112,8 @@ test('save: removes, adds and reorders through Lazy Mixtape Maker, with a backup
   assert.deepStrictEqual(LP.uids(LP.parse(fs.readFileSync(res.backup, 'utf8'))), ['u0', 'u1', 'u2', 'u3']);
   assert.deepStrictEqual([res.added, res.removed, res.moved], [1, 1, true]);
   assert.strictEqual(res.hash, pe.readProject(file).hash);
+  assert.ok(!fs.existsSync(older), 'only the newest backup is kept');
+  assert.ok(fs.existsSync(song), 'your own song stays where it was');
 });
 
 test('save: songs added at the end need no re-plan, and nothing changed means nothing written', async () => {
@@ -331,4 +335,25 @@ test('song info goes into a mix saved in Lazy Mixtape Maker from a built folder,
   assert.strictEqual(doc.plan.tracks[0].no_vocals, true);
   assert.strictEqual(pe.applyToMix({ file, tracks, covers: { [KEY]: JPEG_B64 } }).backup, null, 'already there: nothing written');
   assert.throws(() => pe.applyToMix({ file, tracks: [tracks[2]] }), /None of this mixtape's songs/);
+});
+
+test('save: phone songs unpacked beside a pack move into the project, and the emptied folder goes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmmp-'));
+  const file = project(dir);
+  const beside = path.join(dir, 'From Phone songs');
+  fs.mkdirSync(beside);
+  const a = path.join(beside, 'Phone - A.mp3');
+  const b = path.join(beside, 'Phone - B.mp3');
+  fs.writeFileSync(a, 'a');
+  fs.writeFileSync(b, 'b');
+  fs.writeFileSync(path.join(beside, '.unpacked-songs.json'), JSON.stringify(['Phone - A.mp3', 'Phone - B.mp3']));
+  const add = (id, p) => S.cleanTrack({ id, source: 'local', path: p, fromPack: true, title: id });
+  await pe.save({ file, items: items(file, ['u0', 'u1', 'u2', 'u3']).concat([add('pa', a)]), runLmm: fakeLmm([]) });
+  assert.ok(fs.existsSync(path.join(dir, 'songs', 'Phone - A.mp3')), 'moved into the project');
+  assert.ok(!fs.existsSync(a));
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(beside, '.unpacked-songs.json'), 'utf8')), ['Phone - B.mp3'], 'the song not added yet stays listed');
+  const { hash } = pe.readProject(file);
+  await pe.save({ file, expectHash: hash, items: items(file, ['u0', 'u1', 'u2', 'u3']).concat([add('pb', b)]), runLmm: fakeLmm([]) });
+  assert.ok(!fs.existsSync(beside), 'the folder beside the pack is gone once empty');
+  assert.strictEqual(fs.readdirSync(dir).filter((f) => /\.backup-/.test(f)).length, 1, 'one backup');
 });

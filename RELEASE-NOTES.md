@@ -1,3 +1,22 @@
+## Lazy Mixtape Maker Playlist Helper 0.6.4
+
+Neither app keeps extra copies of songs once the mixtape is saved.
+
+- **Phone**: the copies the app keeps while you work (so songs survive a switch to another app) are deleted as soon
+  as you **Save pack**. The songs then play straight from the saved pack in Documents/LMM Playlist Helper. Opening
+  a pack this phone saved makes no copies at all. At start-up the app also clears copies nothing uses, the pack it
+  shared from its cache last time, and any save that was cut short. Keep the pack where the app saved it.
+- **Computer, opening a pack**: the songs are unpacked straight into the mixtape's own folder (or the project's
+  `songs` folder for a Lazy Mixtape Maker project), not a "<name> songs" folder beside the pack. **Build** and saving
+  into a project move them into place instead of copying them, and delete any you took off the list. If they did go
+  beside the pack (no mixtapes folder set), that folder is removed once it's empty.
+- **Computer, Save pack**: YouTube songs downloaded for the pack are deleted once they're in it. Saving another pack
+  and **Build** take them out of the saved pack instead of downloading them again.
+- **Computer, Build**: songs taken off the list are deleted when they can be got again (YouTube songs, or your own
+  songs that are still where they always were). Only a song whose copy is the last one goes to the `removed` folder.
+- **Computer, changing a Lazy Mixtape Maker project**: only the newest backup of the project is kept.
+- Your own song files, wherever they are, are never moved or deleted.
+
 ## Lazy Mixtape Maker Playlist Helper 0.6.3
 
 - The phone app no longer runs under the phone's own bars. The top stays clear of the status bar (time, battery,

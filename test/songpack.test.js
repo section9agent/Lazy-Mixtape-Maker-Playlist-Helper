@@ -73,7 +73,8 @@ test('the phone packs its songs and the desktop unpacks them as local songs', as
   const again = await songPack.open(file);
   assert.strictEqual(again.unpacked, 0);
   assert.strictEqual(again.reused, 2);
-  assert.deepStrictEqual(fs.readdirSync(got.dir).sort(), ['Björk - Jóga.flac', 'Daft Punk - One More Time.mp3']);
+  assert.deepStrictEqual(fs.readdirSync(got.dir).sort(), ['.unpacked-songs.json', 'Björk - Jóga.flac', 'Daft Punk - One More Time.mp3']);
+  assert.deepStrictEqual(songPack.unpackedList(got.dir).sort(), ['Björk - Jóga.flac', 'Daft Punk - One More Time.mp3']);
 });
 
 test('a pack re-zipped by another tool (compressed) still opens', async () => {
@@ -300,9 +301,11 @@ test('the desktop packs every song it has a file for, YouTube songs and project 
   assert.deepStrictEqual(ytdlp.calls, ['https://music.youtube.com/watch?v=bbbbbbbbbbb', 'https://music.youtube.com/watch?v=ccccccccccc']);
   assert.deepStrictEqual(res.failed, [{ title: 'YT Artist - Blocked Song', error: 'Video unavailable' }]);
   assert.deepStrictEqual(res.left, []);
+  // the download is in the pack now, so the download itself is cleared (and its folder, now empty)
   const fresh = path.join(out, 'YouTube downloads (playlist helper)', 'YT Artist - Fresh Song [bbbbbbbbbbb].mp3');
-  assert.ok(fs.existsSync(fresh));
-  assert.ok(!fs.existsSync(path.join(out, 'YouTube downloads (playlist helper)', '.downloading')));
+  assert.strictEqual(res.cleared, 1);
+  assert.ok(!fs.existsSync(fresh));
+  assert.ok(!fs.existsSync(path.join(out, 'YouTube downloads (playlist helper)')));
   assert.ok(events.some((e) => e.type === 'track' && e.index === 3 && e.state === 'downloaded'));
   assert.ok(events.some((e) => e.type === 'track' && e.index === 4 && e.state === 'failed'));
 
@@ -329,19 +332,26 @@ test('the desktop packs every song it has a file for, YouTube songs and project 
   fs.writeFileSync(back, Buffer.from(await again.blob.arrayBuffer()));
 
   // the desktop opens it: the files are used where they are, the project song is the project's again
+  // (only the cleared download comes out of the pack; the rest are used where they are)
   const op = await songPack.open(back);
-  assert.strictEqual(op.unpacked, 0);
+  assert.strictEqual(op.unpacked, 1);
   const t = op.session.tracks;
   assert.deepStrictEqual(t.map((x) => x.source), ['lmm', 'local', 'local', 'local', 'youtube']);
   assert.strictEqual(t[0].packed, undefined);
-  assert.deepStrictEqual(t.slice(1, 4).map((x) => x.path), [a, path.join(builtDir, '02 - YT Artist - Built Song.mp3'), fresh]);
+  assert.deepStrictEqual(t.slice(1, 3).map((x) => x.path), [a, path.join(builtDir, '02 - YT Artist - Built Song.mp3')]);
+  assert.strictEqual(path.dirname(t[3].path), op.dir);
   assert.strictEqual(t[3].ytUrl, 'https://music.youtube.com/watch?v=bbbbbbbbbbb');
 
-  // saving a pack again, under another name, doesn't download the fresh song a second time
+  // saving a pack again, under another name, takes the fresh song out of the first pack instead of downloading it
   const ytdlp2 = fakeYtdlp({ 'https://music.youtube.com/watch?v=ccccccccccc': 'Video unavailable' });
-  const res2 = await songPack.save(path.join(dir, 'Other Name.lmmpack'), session, { ytdlp: ytdlp2, outputDir: out });
+  const res2 = await songPack.save(path.join(dir, 'Other Name.lmmpack'), session, { ytdlp: ytdlp2, outputDir: out, packs: [file] });
   assert.deepStrictEqual(ytdlp2.calls, ['https://music.youtube.com/watch?v=ccccccccccc']);
   assert.strictEqual(res2.packed, 4);
+  assert.strictEqual(res2.downloaded, 0);
+  assert.ok(!fs.existsSync(path.join(out, 'YouTube downloads (playlist helper)')), 'the song taken out for a moment is gone again');
+  const ph2 = await Pack.unpackLazy(await fs.openAsBlob(path.join(dir, 'Other Name.lmmpack')));
+  const fs2 = Session.parse(ph2.text).tracks[3];
+  assert.ok(Buffer.from(await ph2.songs.get(fs2.packed).arrayBuffer()).equals(Buffer.from(await ph.songs.get(ps.tracks[3].packed).arrayBuffer())));
 });
 
 test('when YouTube downloads keep failing the same way, the rest stay links without trying each one', async () => {

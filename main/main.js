@@ -48,6 +48,26 @@ function loadSettings() {
   }
 }
 
+// Song packs saved on this computer, newest first: Build takes YouTube songs out of them instead of downloading
+// them again (the downloads are cleared once they're in a pack).
+const packsFile = () => path.join(dataDir(), 'saved-packs.json');
+function savedPacks() {
+  try {
+    const v = JSON.parse(fs.readFileSync(packsFile(), 'utf8'));
+    return Array.isArray(v) ? v.filter((f) => typeof f === 'string' && path.isAbsolute(f) && fs.existsSync(f)) : [];
+  } catch (e) {
+    return [];
+  }
+}
+function rememberPack(file) {
+  try {
+    fs.mkdirSync(dataDir(), { recursive: true });
+    fs.writeFileSync(packsFile(), JSON.stringify([file, ...savedPacks().filter((f) => f !== file)].slice(0, 30)));
+  } catch (e) {
+    // only means Build may download again
+  }
+}
+
 function saveSettings(s) {
   fs.mkdirSync(dataDir(), { recursive: true });
   fs.writeFileSync(settingsFile(), JSON.stringify(s, null, 2));
@@ -247,10 +267,11 @@ app.whenReady().then(() => {
     let last = -1;
     building = new AbortController();   // the Stop button stops this too (downloading can take a while)
     try {
-      return await songPack.save(r.filePath, session, {
+      const res = await songPack.save(r.filePath, session, {
         ytdlp,
         settings: { bitrate: s.bitrate, audioFormat: s.audioFormat, videos: s.videos },
         outputDir: s.outputDir,
+        packs: savedPacks(),
         signal: building.signal,
         onEvent: (ev) => send('build:event', ev),
         onProgress: (done, total) => {
@@ -261,6 +282,8 @@ app.whenReady().then(() => {
           }
         },
       });
+      rememberPack(res.file);
+      return res;
     } finally {
       building = null;
     }
@@ -290,11 +313,19 @@ app.whenReady().then(() => {
     // A song pack: the session plus the phone's own song files. Unpack the songs beside the pack.
     const stage = (text) => send('build:event', { type: 'stage', text });
     stage(`Opening the song pack ${path.basename(file)}…`);
+    // The songs go straight into the place they'll live: the mixtape's own folder (Build then moves them into
+    // place there, so there's never a second copy), or for a Lazy Mixtape Maker project, its "songs" folder.
+    const outDir = loadSettings().outputDir;
     const res = await songPack.open(file, {
+      dirFor: (sess) => {
+        const proj = sess.project && sess.project.file;
+        if (proj && path.isAbsolute(proj) && fs.existsSync(proj)) return path.join(path.dirname(proj), 'songs');
+        return outDir ? path.join(outDir, Names.safeName(sess.name, 80)) : null;
+      },
       onEvent: (ev) => stage(`Unpacking ${ev.done + 1} of ${ev.total}: ${ev.title}`),
     });
     const n = res.unpacked + res.reused;
-    if (n) stage(`The pack's ${n} phone song${n === 1 ? ' is' : 's are'} in ${res.dir}${res.reused && !res.unpacked ? ' (already unpacked earlier)' : ''}.`);
+    if (n) stage(`The pack's ${n} song${n === 1 ? ' is' : 's are'} in ${res.dir}${res.reused && !res.unpacked ? ' (already unpacked earlier)' : ''}. That's the mixtape's own folder: Build or Save moves ${n === 1 ? 'it' : 'them'} into place there, so there's only ever one copy. The pack itself is yours to keep or delete.`);
     if (res.missing.length) stage(`${res.missing.length} phone song${res.missing.length === 1 ? " wasn't" : "s weren't"} in the pack. Use "Find phone songs" for ${res.missing.length === 1 ? 'it' : 'them'}.`);
     return { type: 'session', session: res.session };
   });
@@ -308,6 +339,7 @@ app.whenReady().then(() => {
       const res = await exporter.build({
         session: { ...session, settings: { ...session.settings, numbered: s.numbered, bitrate: s.bitrate, audioFormat: s.audioFormat, videos: s.videos } },
         parentDir: s.outputDir,
+        packs: savedPacks(),
         ytdlp,
         ffmpeg: bins.ffmpeg(),
         signal: building.signal,
