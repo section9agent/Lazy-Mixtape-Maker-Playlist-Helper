@@ -48,6 +48,11 @@ contextBridge.exposeInMainWorld('helper', {
   fileCover: (track, projectFile) => call('info:fileCover', { track, projectFile }),
   findSongInfo: (track) => call('info:search', track),
   coverImage: (url) => call('info:image', url),
+  visualsLibrary: () => call('visuals:library'),
+  visualMedia: (name) => call('visuals:mediaUrl', name),
+  vlmThumb: (id) => call('visuals:vlmThumb', id),
+  pickClip: () => call('visuals:pickClip'),
+  clipUrl: (clip) => call('visuals:clipUrl', clip && clip.path),
   onBuildEvent: (fn) => on('build:event', fn),
   onMatchProgress: (fn) => on('match:progress', fn),
 });

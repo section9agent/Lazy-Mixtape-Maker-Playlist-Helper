@@ -1,5 +1,5 @@
 // Lazy Mixtape Maker Playlist Helper: the desktop app's main process.
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, protocol } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { Binaries } = require('./binaries');
@@ -21,6 +21,11 @@ const { LOCAL_EXTS } = require('../shared/names');
 const Names = require('../shared/names');
 const Pack = require('../shared/songpack');
 const updates = require('./updates');
+const media = require('./media');
+const VisualsLib = require('./visuals');
+const Visuals = require('../shared/visuals');
+
+media.registerScheme(protocol);   // must happen before the app is ready
 
 const pkg = require('../package.json');
 
@@ -109,11 +114,35 @@ function handle(name, fn) {
   });
 }
 
+// The visuals you added to Lazy Mixtape Maker yourself, read from where it keeps them.
+let visualsLib = null;
+const visuals = () => visualsLib || (visualsLib = new VisualsLib.Library());
+// The code (and pictures, clips) of the visuals of your own that these songs use, for the mix file.
+// `known`: ones a session brought along, used when this computer's Lazy Mixtape Maker doesn't have them.
+function shadersFor(tracks, known) {
+  const ids = (tracks || []).map((t) => t && t.visual).filter((v) => v && !String(v).startsWith('@'));
+  if (!ids.length) return {};
+  const lib = visuals();
+  lib.reload();
+  return lib.embed(ids, known && typeof known === 'object' ? known : {});
+}
+// Your whole visuals library for a pack, so the phone knows what there is to choose from.
+function packVisuals() {
+  try {
+    const lib = visuals();
+    lib.reload();
+    return lib.found ? lib.packBackup() : '';
+  } catch (e) {
+    return '';
+  }
+}
+
 app.whenReady().then(() => {
   bins = new Binaries({ bundledDir: bundledBin(), userDir: path.join(dataDir(), 'bin') });
   ytdlp = new YtDlp(bins);
   library = new Library(path.join(dataDir(), 'library-cache.json'));
   setFfmpeg(bins.ffmpeg());
+  media.serve(protocol);
 
   handle('app:info', () => ({ name: 'Lazy Mixtape Maker Playlist Helper', version: pkg.version, platform: 'desktop', os: process.platform }));
   handle('settings:get', () => loadSettings());
@@ -186,10 +215,47 @@ app.whenReady().then(() => {
     const ctl = new AbortController();
     previewing = ctl;
     try {
-      return await preview.get(track, { ytdlp, ffmpeg: bins.ffmpeg(), projectFile, signal: ctl.signal });
+      const r = await preview.get(track, { ytdlp, ffmpeg: bins.ffmpeg(), projectFile, signal: ctl.signal });
+      // the same file through the helper's own address, so the visual preview can listen to it
+      if (r && r.file) r.mediaUrl = media.urlFor(r.file);
+      return r;
     } finally {
       if (previewing === ctl) previewing = null;
     }
+  });
+
+  // ---- visuals: Lazy Mixtape Maker's shaders, video clips and their previews ----
+  handle('visuals:library', () => {
+    const lib = visuals();
+    lib.reload();
+    const s = loadSettings();
+    const thumbs = VisualsLib.findVlmThumbs(lmm.findLmm(s.lmmPath) || s.lmmPath || '');
+    return { shaders: lib.shaders, found: lib.found, dataDir: lib.dir, vlmThumbs: !!thumbs };
+  });
+  handle('visuals:mediaUrl', (name) => {
+    const f = visuals().mediaPath(String(name || ''));
+    return f ? media.urlFor(f) : '';
+  });
+  handle('visuals:vlmThumb', (id) => {
+    const s = loadSettings();
+    const dir = VisualsLib.findVlmThumbs(lmm.findLmm(s.lmmPath) || s.lmmPath || '');
+    const f = dir && VisualsLib.vlmThumb(dir, String(id || ''));
+    return f ? media.urlFor(f) : '';
+  });
+  handle('visuals:pickClip', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Video clip for this song',
+      properties: ['openFile'],
+      filters: [{ name: 'Video clips', extensions: Visuals.CLIP_EXTS.map((e) => e.slice(1)) }],
+    });
+    if (r.canceled) return null;
+    const f = r.filePaths[0];
+    return { filename: path.basename(f), size: fs.statSync(f).size, path: f, url: media.urlFor(f) };
+  });
+  handle('visuals:clipUrl', (file) => {
+    file = String(file || '');
+    if (!path.isAbsolute(file) || !Visuals.CLIP_EXTS.includes(path.extname(file).toLowerCase()) || !fs.existsSync(file)) return '';
+    return media.urlFor(file);
   });
 
   handle('local:pickFiles', async () => {
@@ -272,6 +338,7 @@ app.whenReady().then(() => {
         settings: { bitrate: s.bitrate, audioFormat: s.audioFormat, videos: s.videos },
         outputDir: s.outputDir,
         packs: savedPacks(),
+        visuals: packVisuals(),
         signal: building.signal,
         onEvent: (ev) => send('build:event', ev),
         onProgress: (done, total) => {
@@ -322,10 +389,17 @@ app.whenReady().then(() => {
         if (proj && path.isAbsolute(proj) && fs.existsSync(proj)) return path.join(path.dirname(proj), 'songs');
         return outDir ? path.join(outDir, Names.safeName(sess.name, 80)) : null;
       },
+      clipsDirFor: (sess) => {
+        const proj = sess.project && sess.project.file;
+        if (proj && path.isAbsolute(proj) && fs.existsSync(proj)) return path.join(path.dirname(proj), 'clips');
+        return outDir ? path.join(outDir, Names.safeName(sess.name, 80), 'clips') : null;
+      },
       onEvent: (ev) => stage(`Unpacking ${ev.done + 1} of ${ev.total}: ${ev.title}`),
     });
     const n = res.unpacked + res.reused;
     if (n) stage(`The pack's ${n} song${n === 1 ? ' is' : 's are'} in ${res.dir}${res.reused && !res.unpacked ? ' (already unpacked earlier)' : ''}. That's the mixtape's own folder: Build or Save moves ${n === 1 ? 'it' : 'them'} into place there, so there's only ever one copy. The pack itself is yours to keep or delete.`);
+    if (res.clipsUnpacked) stage(`${res.clipsUnpacked} video clip${res.clipsUnpacked === 1 ? '' : 's'} for the songs' visuals unpacked into ${res.clipsDir}.`);
+    if (res.missingClips.length) stage(`${res.missingClips.length} song${res.missingClips.length === 1 ? "'s video clip wasn't" : "s' video clips weren't"} in the pack, so Lazy Mixtape Maker will choose ${res.missingClips.length === 1 ? 'its' : 'their'} visual unless you pick the clip again.`);
     if (res.missing.length) stage(`${res.missing.length} phone song${res.missing.length === 1 ? " wasn't" : "s weren't"} in the pack. Use "Find phone songs" for ${res.missing.length === 1 ? 'it' : 'them'}.`);
     return { type: 'session', session: res.session };
   });
@@ -383,7 +457,7 @@ app.whenReady().then(() => {
     const { doc, hash } = projectEdit.readProject(file);
     return { file, hash, uids: LP.uids(doc), ...LP.summarize(doc) };
   });
-  handle('project:save', async ({ file, hash, items, covers }) => {
+  handle('project:save', async ({ file, hash, items, covers, shaders }) => {
     if (building) throw new Error('The helper is busy with another job');
     // (only needed when songs are added, removed or moved; song info alone is written by the helper)
     let lmmPath = null;
@@ -395,6 +469,7 @@ app.whenReady().then(() => {
         expectHash: hash,
         items: items.map((t) => Session.cleanTrack(t)),
         covers: Session.cleanCovers(covers, items),
+        shaders: shadersFor(items, shaders),
         runLmm: (args, o) => lmm.runCli(lmmPath || (lmmPath = needLmm()), args, o),
         ytdlp,
         ffmpeg: bins.ffmpeg(),
@@ -429,9 +504,16 @@ app.whenReady().then(() => {
       try { built = Session.parse(fs.readFileSync(path.join(folder, own), 'utf8')); break; } catch (e) { /* try the next */ }
     }
     const fileOf = new Map((built ? built.tracks : []).map((t) => [t.id, t.file]));
-    const tracks = session.tracks.map((t) => ({ ...Session.cleanTrack(t), file: fileOf.get(t.id) || t.file || '' }));
+    // a clip the build copied into the mixtape folder is the one the mix should use
+    const clipOf = new Map((built ? built.tracks : []).filter((t) => t.clip && t.clip.path).map((t) => [t.id, t.clip]));
+    const tracks = session.tracks.map((t) => {
+      const c = Session.cleanTrack(t);
+      const b = clipOf.get(t.id);
+      if (c.visual === '@clip' && c.clip && b && b.size === c.clip.size && fs.existsSync(b.path)) c.clip = { ...b };
+      return { ...c, file: fileOf.get(t.id) || t.file || '' };
+    });
     if (!tracks.some((t) => t.file)) throw new Error('Build the mixtape folder first, open it in Lazy Mixtape Maker and save the mix there; then pick that saved mix.');
-    return { file, ...projectEdit.applyToMix({ file, tracks, covers: Session.cleanCovers(session.covers, tracks) }) };
+    return { file, ...projectEdit.applyToMix({ file, tracks, covers: Session.cleanCovers(session.covers, tracks), shaders: shadersFor(tracks, session.shaders) }) };
   });
   handle('lmm:openProject', (file) => {
     const p = needLmm();

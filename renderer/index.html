@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'; connect-src 'self' https:; media-src 'self' file: blob: https:; frame-src https://www.youtube-nocookie.com">
+        content="default-src 'self'; img-src 'self' https: data: blob: helpermedia:; style-src 'self'; script-src 'self'; connect-src 'self' https: helpermedia:; media-src 'self' file: blob: https: helpermedia:; frame-src https://www.youtube-nocookie.com">
   <title>Lazy Mixtape Maker Playlist Helper</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -100,7 +100,7 @@
       <button id="btnShowFolder" class="hidden">Show folder</button>
       <button id="btnOpenLmm" class="hidden neon-pink">Open in Lazy Mixtape Maker</button>
       <button id="btnOpenProject" class="hidden neon-pink">Open the project in Lazy Mixtape Maker</button>
-      <button id="btnApplyInfo" class="hidden" title="After you open the mixtape in Lazy Mixtape Maker and save the mix there, this puts your covers, titles and &quot;remove vocals&quot; choices into that saved mix">Put song info into a saved mix…</button>
+      <button id="btnApplyInfo" class="hidden" title="After you open the mixtape in Lazy Mixtape Maker and save the mix there, this puts your covers, titles, &quot;remove vocals&quot; choices and video visuals into that saved mix">Put song info into a saved mix…</button>
     </div>
     <div id="log" class="log" aria-live="polite"></div>
   </footer>
@@ -178,6 +178,22 @@
         <span id="infoFindNote" class="hint">Looks the song up in Apple Music's and Deezer's catalogues. Nothing changes until you pick a match and press Save.</span>
       </div>
       <div id="infoResults" class="info-results"></div>
+      <section class="info-video">
+        <h3>In the video</h3>
+        <div class="vis-row">
+          <select id="visSelect" aria-label="Visual while this song plays"></select>
+          <button type="button" id="visClip" class="small">Choose clip…</button>
+          <button type="button" id="visPlay" class="small ghost">▶ Play the song with it</button>
+        </div>
+        <div id="visStage" class="vis-stage">
+          <canvas id="visCanvas"></canvas>
+          <video id="visVideo" muted loop playsinline></video>
+          <img id="visStill" alt="">
+          <div id="visMsg" class="vis-msg"></div>
+          <div id="visCard" class="vis-card"><span id="visCardCover" class="cover-thumb"></span><div><b id="visCardTitle"></b><span id="visCardArtist"></span></div></div>
+        </div>
+        <p id="visNote" class="hint"></p>
+      </section>
       <menu>
         <button value="cancel" class="ghost">Cancel</button>
         <button value="save" id="infoSave" class="neon">Save</button>
@@ -223,7 +239,10 @@
   </dialog>
 
   <script src="../shared/names.js"></script>
+  <script src="../shared/lmmbuiltins.js"></script>
+  <script src="../shared/visuals.js"></script>
   <script src="../shared/session.js"></script>
+  <script src="../shared/shaderview.js"></script>
   <script src="../shared/ytmusic.js"></script>
   <script src="../shared/spotify.js"></script>
   <script src="../shared/songinfo.js"></script>

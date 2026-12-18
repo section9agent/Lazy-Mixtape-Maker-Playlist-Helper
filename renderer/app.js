@@ -20,6 +20,7 @@
     building: false,
     project: null,       // the Lazy Mixtape Maker project being edited: { file, name, hash, uids, info }
     covers: {},          // cover pictures chosen in Song info: key -> small JPEG (base64), as Lazy Mixtape Maker keeps them
+    shaders: {},         // visuals of your own that songs use, as they came in a session, pack or project (id -> visual)
   };
 
   // ---------- small helpers ----------
@@ -50,7 +51,8 @@
   }
 
   function session() {
-    return { name: state.name || 'Untitled mixtape', created: state.created, tracks: state.tracks, settings: {}, project: state.project, covers: state.covers };
+    return { name: state.name || 'Untitled mixtape', created: state.created, tracks: state.tracks, settings: {}, project: state.project, covers: state.covers,
+      shaders: usedShaders() };
   }
 
   function saveDraft() {
@@ -79,6 +81,7 @@
     state.lastBuild = null;
     state.project = s.project || null;
     state.covers = { ...(s.covers || {}) };
+    state.shaders = { ...(s.shaders || {}) };
     $('mixName').value = state.name;
     showProjectMode();
     renderTracks();
@@ -95,10 +98,17 @@
     return [t.title, t.artist, t.cover === undefined ? '*' : t.cover, t.noVocals ? 1 : 0].join('\u0001');
   }
 
-  function enterProject(p, tracks, covers) {
+  // What a project track's visual is, to tell whether it was changed here.
+  function visualSig(t) {
+    return [t.visual || '', t.visual === '@clip' && t.clip ? `${t.clip.path || t.clip.filename}|${t.clip.size || 0}` : ''].join('\u0001');
+  }
+
+  function enterProject(p, tracks, covers, shaders) {
     state.project = { file: p.file, name: p.name, hash: p.hash, uids: p.uids || p.tracks.map((t) => t.uid),
-      info: Object.fromEntries(p.tracks.map((t) => [t.uid, infoSig(S.cleanTrack({ ...t, id: 'x' }))])) };
+      info: Object.fromEntries(p.tracks.map((t) => [t.uid, infoSig(S.cleanTrack({ ...t, id: 'x' }))])),
+      visuals: Object.fromEntries(p.tracks.map((t) => [t.uid, visualSig(S.cleanTrack({ ...t, id: 'x' }))])) };
     state.covers = { ...(p.covers || {}), ...(covers || {}) };
+    state.shaders = { ...(p.shaders || {}), ...(shaders || {}) };
     state.name = p.name;
     state.created = new Date().toISOString();
     state.tracks = tracks || projectTracks(p);
@@ -115,6 +125,7 @@
     state.project = null;
     state.tracks = [];
     state.covers = {};
+    state.shaders = {};
     state.name = '';
     state.status = {};
     $('mixName').value = '';
@@ -150,12 +161,15 @@
     const moved = before.filter((u) => kept.has(u)).join('|') !== keep.join('|');
     const base = state.project.info || {};
     const info = state.tracks.filter((t) => t.source === 'lmm' && base[t.uid] !== undefined && base[t.uid] !== infoSig(t)).length;
+    const vbase = state.project.visuals || {};
+    const visuals = state.tracks.filter((t) => t.source === 'lmm' ? (vbase[t.uid] || visualSig({})) !== visualSig(t) : !!t.visual).length;
     const parts = [];
     if (added) parts.push(`${added} song${added === 1 ? '' : 's'} added`);
     if (removed) parts.push(`${removed} song${removed === 1 ? '' : 's'} removed`);
     if (moved) parts.push('order changed');
     if (info) parts.push(`song info changed on ${info} song${info === 1 ? '' : 's'}`);
-    return { added, removed, moved, info, text: parts.join(' · ') };
+    if (visuals) parts.push(`video visual chosen for ${visuals} song${visuals === 1 ? '' : 's'}`);
+    return { added, removed, moved, info, visuals, text: parts.join(' · ') };
   }
 
   // A session saved on the phone (or earlier here) that edits a project: find the project on this computer,
@@ -179,13 +193,18 @@
       else if (now.has(t.uid)) {
         // the project as it is now, with the song info planned in the session on top
         const mine = t.infoEdited ? { infoEdited: true, title: t.title, artist: t.artist, cover: t.cover } : {};
+        // the visual planned in the session (on the phone, say) wins over the project's
+        const was = now.get(t.uid);
+        mine.visual = t.visual || '';
+        mine.clip = t.visual === '@clip' ? t.clip : undefined;
+        if (!t.visual && s.keepProjectVisuals) Object.assign(mine, { visual: was.visual, clip: was.clip });
         const noVocals = s.keepProjectVocals ? !!now.get(t.uid).noVocals : !!t.noVocals;
         tracks.push(S.cleanTrack({ ...now.get(t.uid), ...mine, noVocals, id: t.id }));
       } else gone++;
     }
     const newer = p.tracks.filter((t) => !planned.has(t.uid));
     for (const t of newer) tracks.push(S.cleanTrack({ ...t, id: S.newId() }));
-    enterProject(p, tracks, s.covers);
+    enterProject(p, tracks, s.covers, s.shaders);
     if (gone) log(`${gone} song${gone === 1 ? ' is' : 's are'} no longer in the project, so ${gone === 1 ? 'it was' : 'they were'} left out.`, 'err');
     if (newer.length) log(`${newer.length} song${newer.length === 1 ? ' was' : 's were'} added to the project after this session was made. ${newer.length === 1 ? 'It is' : 'They are'} at the end of the list.`);
     if (!quiet) log(`Opened the planned changes to "${p.name}". Check the list, then press "Save to project".`, 'good');
@@ -220,7 +239,7 @@
     setBuilding(true);
     log(`Saving to "${state.project.name}": ${changes.text}…`);
     try {
-      const res = await H.saveProject({ file: state.project.file, hash: state.project.hash, items: state.tracks, covers: state.covers });
+      const res = await H.saveProject({ file: state.project.file, hash: state.project.hash, items: state.tracks, covers: state.covers, shaders: usedShaders() });
       if (!res.backup) {
         log('Nothing has changed yet.');
         return;
@@ -559,11 +578,13 @@
     const d = $('infoDlg');
     d.returnValue = '';
     d.showModal();
+    openVisual(t).catch((e) => log(e.message || String(e), 'err'));
     if (isDesktop && (t.source === 'local' || t.source === 'lmm')) {
       const b64 = await H.fileCover(t, state.project && state.project.file).catch(() => null);
       if (tok === info.token) {
         info.ownCover = b64;
         showInfoCover();
+        showCard(t);
       }
     }
   }
@@ -589,8 +610,8 @@
     }));
     inp.click();
   });
-  $('infoNoCover').addEventListener('click', () => { info.cover = ''; showInfoCover(); });
-  $('infoOwnCover').addEventListener('click', () => { info.cover = undefined; showInfoCover(); });
+  $('infoNoCover').addEventListener('click', () => { info.cover = ''; showInfoCover(); showCard(state.tracks[info.index]); });
+  $('infoOwnCover').addEventListener('click', () => { info.cover = undefined; showInfoCover(); showCard(state.tracks[info.index]); });
 
   $('infoFind').addEventListener('click', (e) => guard(async () => {
     const t = state.tracks[info.index];
@@ -655,6 +676,7 @@
     const d = $('infoDlg');
     const t = state.tracks[info.index];
     info.token++;
+    closeVisual();
     if (d.returnValue !== 'save' || !t) return;
     const title = $('infoTitle').value.trim() || t.title;   // like Lazy Mixtape Maker: an empty title keeps the old one
     const artist = $('infoArtist').value.trim();
@@ -667,17 +689,347 @@
       else next.cover = info.cover;
       if (info.cover && info.pending[info.cover]) state.covers[info.cover] = info.pending[info.cover];
     }
+    delete next.visual;
+    delete next.clip;
+    if (vis.choice === '@clip' && vis.clip) {
+      next.visual = '@clip';
+      const { url, ...clip } = vis.clip;
+      next.clip = clip;
+    } else if (vis.choice && vis.choice !== '@clip') next.visual = vis.choice;
+    // a visual of your own travels with the session, so the phone, another computer and the mix have its code
+    if (next.visual && !next.visual.startsWith('@') && vis.lib) {
+      const own = V.embedFor([next], vis.lib);
+      Object.assign(state.shaders, own);
+    }
+    if (H.keepClip && next.visual === '@clip') H.keepClip(next.clip);
     state.tracks[info.index] = next;
     renderTracks();
     saveDraft();
   });
 
+
+  // ---------- the song's visual in Lazy Mixtape Maker's video ----------
+  // Lazy Mixtape Maker shows a visual behind each song when it makes a video of the mix. Here you can pick it for a
+  // song: a visual from its library (the built-in ones and the ones you added), the song's own video, or a video
+  // clip of your own. Shadertoy visuals play live in the preview; MilkDrop and Jaguar CD ones need Lazy Mixtape
+  // Maker's own engines, so the preview says so (and shows the Jaguar's still picture where it can).
+  const V = window.HelperVisuals;
+  const vis = { own: [], media: {}, loaded: false, lib: null, found: false, where: '', vlm: false, view: null,
+    choice: '', clip: null, token: 0, audio: null, ctx: null, playing: false };
+
+  async function visualsLibrary(force) {
+    if (!vis.loaded || force) {
+      try {
+        const r = H.visualsLibrary ? await H.visualsLibrary() : { shaders: [] };
+        vis.own = r.shaders || [];
+        vis.media = r.media || {};
+        vis.found = !!r.found;
+        vis.where = r.dataDir || r.from || '';
+        vis.vlm = !!r.vlmThumbs;
+      } catch (e) {
+        vis.own = [];
+      }
+      vis.loaded = true;
+    }
+    vis.lib = V.library(vis.own, state.shaders, vis.media);
+    return vis.lib;
+  }
+
+  // The visuals of your own that the songs use, to travel with the session (with whatever pictures are at hand).
+  function usedShaders() {
+    const lib = vis.lib || V.library([], state.shaders, {});
+    return { ...state.shaders, ...V.embedFor(state.tracks, lib) };
+  }
+
+  function visualText(t) {
+    if (!t.visual) return '';
+    return '✦ ' + V.describe(t, vis.lib || V.library([], state.shaders, {}));
+  }
+
+  function isVideoSong(t) {
+    return t.kind === 'video' || N.isVideo(t.path || t.filename || '');
+  }
+
+  function fillVisualSelect(t) {
+    const sel = $('visSelect');
+    sel.textContent = '';
+    const opt = (value, text) => {
+      const o = document.createElement('option');
+      o.value = value;
+      o.textContent = text;
+      return o;
+    };
+    sel.appendChild(opt('', 'Let Lazy Mixtape Maker choose'));
+    if (isVideoSong(t) || vis.choice === '@video') sel.appendChild(opt('@video', "▶ This song's own video"));
+    sel.appendChild(opt('@clip', vis.clip ? `▶ Video clip: ${vis.clip.filename}` : '▶ A video clip of mine…'));
+    const lib = vis.lib || V.library([], state.shaders, {});   // (built-ins only until the library is read)
+    if (vis.choice && !vis.choice.startsWith('@') && !lib.get(vis.choice)) {
+      sel.appendChild(opt(vis.choice, `${vis.choice} (not in Lazy Mixtape Maker on this ${isDesktop ? 'computer' : 'phone'})`));
+    }
+    for (const g of lib.groups()) {
+      const og = document.createElement('optgroup');
+      og.label = g.title;
+      for (const sh of g.items) og.appendChild(opt(sh.id, V.label(sh)));
+      sel.appendChild(og);
+    }
+    sel.value = vis.choice;
+  }
+
+  function stageMode(mode, msg) {
+    const st = $('visStage');
+    st.classList.remove('shader', 'video', 'still', 'has-msg-full');
+    if (mode) st.classList.add(mode);
+    else st.classList.add('has-msg-full');
+    $('visMsg').textContent = msg || '';
+  }
+
+  function stopStage() {
+    if (vis.view) vis.view.stop();
+    const v = $('visVideo');
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+    $('visStill').removeAttribute('src');
+  }
+
+  function stopSong() {
+    vis.playing = false;
+    $('visPlay').classList.remove('on');
+    $('visPlay').textContent = '▶ Play the song with it';
+    if (vis.audio) {
+      vis.audio.pause();
+      vis.audio.removeAttribute('src');
+      vis.audio.load();
+      vis.audio = null;
+    }
+    const v = $('visVideo');
+    v.muted = true;
+    if (vis.view) vis.view.setAnalyser(null);
+  }
+
+  // Where a picture or clip a visual uses can be seen (the computer's Lazy Mixtape Maker folder, or what a
+  // backup, pack or session brought along).
+  async function mediaResolver(sh) {
+    const urls = {};
+    for (const m of V.mediaInputs(sh)) {
+      if (urls[m.base] !== undefined) continue;
+      let u = '';
+      if (H.visualMedia) u = await H.visualMedia(m.name).catch(() => '');
+      if (!u) {
+        const b64 = vis.lib.media(m.name);
+        if (b64) {
+          const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+          u = URL.createObjectURL(new Blob([bytes], { type: m.type === 'video' ? 'video/mp4' : /\.png$/i.test(m.base) ? 'image/png' : 'image/jpeg' }));
+        }
+      }
+      urls[m.base] = u;
+    }
+    return (name) => urls[String(name).split(/[\\/]/).pop()] || '';
+  }
+
+  async function songMedia(t) {
+    const m = await H.preview(t, state.project && state.project.file);
+    return m.embed ? null : m.mediaUrl || m.url;
+  }
+
+  async function showVisual() {
+    const t = state.tracks[info.index];
+    if (!t) return;
+    const tok = ++vis.token;
+    stopStage();
+    $('visClip').classList.toggle('hidden', vis.choice !== '@clip');
+    $('visNote').textContent = '';
+    const c = vis.choice;
+    if (!c) {
+      stageMode('', 'Lazy Mixtape Maker picks a visual for this song when it makes the video, leaning on how lively the song is.'
+        + (isVideoSong(t) ? ' This song is a video, so it shows its own picture unless you choose something here.' : ''));
+      if (!vis.found) {
+        $('visNote').textContent = isDesktop
+          ? "Only the built-in visuals are listed: Lazy Mixtape Maker's own folder of visuals wasn't found on this computer."
+          : 'Only the built-in visuals are listed. For the ones you added to Lazy Mixtape Maker, export them there and open the .lmmshaders file with "Open session", or open a pack saved on your computer.';
+      }
+      return;
+    }
+    if (c === '@video' || c === '@clip') {
+      let url = '';
+      try {
+        if (c === '@clip') url = vis.clip ? (vis.clip.url || (H.clipUrl ? await H.clipUrl(vis.clip) : '')) : '';
+        else url = await songMedia(t);
+      } catch (e) {
+        url = '';
+      }
+      if (tok !== vis.token) return;
+      if (!url) {
+        stageMode('', c === '@clip'
+          ? (vis.clip ? `The clip "${vis.clip.filename}" isn't on this ${isDesktop ? 'computer' : 'phone'} right now, so it can't be shown. Choose it again to see it.` : 'Choose a video clip. It plays on a loop, without its sound, while this song plays.')
+          : "The song's own video can't be shown here, but Lazy Mixtape Maker will use it.");
+        return;
+      }
+      const v = $('visVideo');
+      v.muted = true;
+      v.loop = true;
+      v.src = url;
+      v.play().catch(() => {});
+      stageMode('video', '');
+      v.onerror = () => {
+        if (tok === vis.token) stageMode('', "This video can't be played in the preview, but Lazy Mixtape Maker can still use it.");
+      };
+      $('visNote').textContent = c === '@clip'
+        ? 'The clip loops, silent, for as long as the song plays. It is saved with the mix (copied into its "clips" folder).'
+        : "Lazy Mixtape Maker shows the song's own video, following its tempo changes.";
+      return;
+    }
+    const sh = vis.lib.get(c);
+    if (!sh) {
+      stageMode('', "This visual isn't in Lazy Mixtape Maker's library here, so it can't be previewed. The mix keeps it if the computer that makes the video has it.");
+      return;
+    }
+    if (V.family(sh) === 'jaguar') {
+      const url = H.vlmThumb ? await H.vlmThumb(sh.id).catch(() => '') : '';
+      if (tok !== vis.token) return;
+      if (url) {
+        $('visStill').src = url;
+        stageMode('still', 'A still picture: the Jaguar CD Virtual Light Machine only moves inside Lazy Mixtape Maker.');
+      } else stageMode('', `${sh.name}: the Jaguar CD Virtual Light Machine runs in Lazy Mixtape Maker's own engine, so it can't be previewed here.`);
+      return;
+    }
+    if (!V.canPreview(sh)) {
+      stageMode('', `${sh.name} is a MilkDrop preset. Lazy Mixtape Maker draws those with its own engine, so it can't be previewed here, but the mix will use it.`);
+      return;
+    }
+    if (!window.ShaderView.supported()) {
+      stageMode('', "This screen can't draw visuals (WebGL 2 isn't available), but the mix will use it.");
+      return;
+    }
+    if (!vis.view) vis.view = window.ShaderView.create($('visCanvas'));
+    const url = await mediaResolver(sh);
+    if (tok !== vis.token) return;
+    const err = vis.view.load(sh, url);
+    if (err) {
+      stageMode('', err);
+      return;
+    }
+    stageMode('shader', '');
+    vis.view.start();
+    if (vis.audio && vis.ctx) vis.view.setAnalyser(vis.analyser);
+    setTimeout(() => {
+      if (tok !== vis.token || !vis.view) return;
+      const lost = vis.view.missingMedia();
+      if (lost.length) $('visMsg').textContent = `Couldn't find ${lost.join(', ')} for the preview, so ${lost.length === 1 ? 'it shows' : 'they show'} as noise here.`;
+    }, 1500);
+    $('visNote').textContent = vis.playing ? 'Moving to the song.' : 'Moving to a stand-in beat. Play the song to see it move to the music.';
+  }
+
+  function showCard(t) {
+    const box = $('visCardCover');
+    box.textContent = '';
+    const src = info.cover ? (info.pending[info.cover] ? `data:image/jpeg;base64,${info.pending[info.cover]}` : coverUrl(info.cover))
+      : info.cover === '' ? '' : info.ownCover ? `data:image/jpeg;base64,${info.ownCover}` : t.thumbnail || '';
+    if (src) {
+      const img = document.createElement('img');
+      img.src = src;
+      img.alt = '';
+      box.appendChild(img);
+    } else box.textContent = '♪';
+    $('visCardTitle').textContent = $('infoTitle').value || t.title || t.filename || '';
+    $('visCardArtist').textContent = N.cleanArtist($('infoArtist').value || '');
+  }
+
+  async function openVisual(t) {
+    vis.choice = t.visual || '';
+    vis.clip = t.visual === '@clip' && t.clip ? { ...t.clip } : null;
+    if (vis.choice === '@clip' && !vis.clip) vis.choice = '';
+    stopSong();
+    fillVisualSelect(t);
+    stageMode('', 'Loading the visuals…');
+    await visualsLibrary(!vis.loaded || isDesktop);
+    fillVisualSelect(t);
+    showCard(t);
+    await showVisual();
+  }
+
+  $('visSelect').addEventListener('change', () => guard(async () => {
+    const t = state.tracks[info.index];
+    const before = vis.choice;
+    vis.choice = $('visSelect').value;
+    if (vis.choice === '@clip' && !vis.clip) {
+      const c = await H.pickClip();
+      if (c) vis.clip = c;
+      else vis.choice = before;   // no clip picked: back to what it was
+      fillVisualSelect(t);
+    }
+    await showVisual();
+  }));
+  $('visClip').addEventListener('click', () => guard(async () => {
+    const c = await H.pickClip();
+    if (!c) return;
+    vis.clip = c;
+    vis.choice = '@clip';
+    fillVisualSelect(state.tracks[info.index]);
+    await showVisual();
+  }));
+  $('visPlay').addEventListener('click', (e) => guard(async () => {
+    if (vis.playing) {
+      stopSong();
+      if (vis.choice && !vis.choice.startsWith('@')) $('visNote').textContent = 'Moving to a stand-in beat. Play the song to see it move to the music.';
+      return;
+    }
+    const t = state.tracks[info.index];
+    stopPreview();
+    $('visNote').textContent = 'Getting the song…';
+    const url = await songMedia(t).catch((err) => {
+      $('visNote').textContent = err.message || String(err);
+      return null;
+    });
+    if (!url) {
+      if (!$('visNote').textContent || $('visNote').textContent === 'Getting the song…') {
+        $('visNote').textContent = "This song can't play inside the preview (YouTube's own player can't be listened to), so the visual moves to a stand-in beat.";
+      }
+      return;
+    }
+    if (!vis.ctx) vis.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (vis.ctx.state === 'suspended') await vis.ctx.resume();
+    let el2;
+    if (vis.choice === '@video') {
+      el2 = $('visVideo');
+      el2.muted = false;
+    } else {
+      el2 = new Audio();
+      el2.crossOrigin = 'anonymous';
+      el2.src = url;
+      vis.audio = el2;
+      const src = vis.ctx.createMediaElementSource(el2);
+      vis.analyser = vis.ctx.createAnalyser();
+      src.connect(vis.analyser);
+      vis.analyser.connect(vis.ctx.destination);
+      if (vis.view && vis.view.running) vis.view.setAnalyser(vis.analyser);
+    }
+    el2.addEventListener('error', () => {
+      if (vis.playing && el2 === vis.audio) {
+        stopSong();
+        $('visNote').textContent = "This song's file can't be played in the preview, but Lazy Mixtape Maker can still use it.";
+      }
+    }, { once: true });
+    await el2.play().catch(() => {});
+    vis.playing = true;
+    $('visPlay').classList.add('on');
+    $('visPlay').textContent = '■ Stop the song';
+    $('visNote').textContent = vis.choice && !vis.choice.startsWith('@') && vis.view && vis.view.running ? 'Moving to the song.' : '';
+  }, e.currentTarget));
+  for (const id of ['infoTitle', 'infoArtist']) $(id).addEventListener('input', () => state.tracks[info.index] && showCard(state.tracks[info.index]));
+
+  function closeVisual() {
+    vis.token++;
+    stopSong();
+    stopStage();
+  }
+
   $('btnApplyInfo').addEventListener('click', (e) => guard(async () => {
     const r = await H.applyInfoToMix(session(), state.lastBuild && state.lastBuild.dir);
     if (!r) return;
     const name = r.file.split(/[\\/]/).pop();
-    if (!r.changes) log(`"${name}" already has this song info.`, 'good');
-    else log(`Put the song info into "${name}" (${r.matched} song${r.matched === 1 ? '' : 's'} matched). The old version is in ${r.backup.split(/[\\/]/).pop()}. Open it again in Lazy Mixtape Maker to see it.`, 'good');
+    if (!r.changes) log(`"${name}" already has this song info and these visuals.`, 'good');
+    else log(`Put the song info and visuals into "${name}" (${r.matched} song${r.matched === 1 ? '' : 's'} matched). The old version is in ${r.backup.split(/[\\/]/).pop()}. Open it again in Lazy Mixtape Maker to see it.`, 'good');
     if (r.missing.length) log(`Not in that mix, so left out: ${r.missing.join(', ')}.`, 'err');
   }, e.currentTarget));
 
@@ -813,8 +1165,13 @@
       const isVid = t.kind === 'video' || N.isVideo(t.path || t.filename || '');
       info.append(el('div', 'title', t.title || t.filename || '(no title)'),
         el('div', 'sub', [N.cleanArtist(t.artist) || t.filename || '', isVid ? 'video' : '', t.noVocals ? 'no vocals' : ''].filter(Boolean).join(' · ')));
-      const edit = el('button', 'edit' + (S.hasInfo(t) ? ' on' : ''), '✎');
-      edit.title = 'Song info: cover, title, artist, remove vocals';
+      if (t.visual) {
+        const sub = info.lastChild;
+        if (sub.textContent) sub.append(' · ');
+        sub.append(el('span', 'vis', visualText(t)));
+      }
+      const edit = el('button', 'edit' + (S.hasInfo(t) || t.visual ? ' on' : ''), '✎');
+      edit.title = 'Song info and video visual: cover, title, artist, remove vocals, what shows in the video';
       edit.addEventListener('click', () => openInfo(i));
       const rm = el('button', 'remove', '✕');
       rm.title = t.source === 'lmm' ? 'Take this song out of the mix' : 'Remove from the mixtape';
@@ -908,7 +1265,7 @@
     $('emptyTape').classList.toggle('hidden', state.tracks.length > 0);
     $('tapeStats').textContent = `${state.tracks.length} song${state.tracks.length === 1 ? '' : 's'} · ${N.fmtTime(total)}`;
     $('btnMatch').classList.toggle('hidden', !isDesktop || !state.tracks.some((t) => t.source === 'device'));
-    $('btnApplyInfo').classList.toggle('hidden', !isDesktop || !!state.project || !state.tracks.some(S.hasInfo)
+    $('btnApplyInfo').classList.toggle('hidden', !isDesktop || !!state.project || !state.tracks.some((t) => S.hasInfo(t) || t.visual)
       || !(state.lastBuild || state.tracks.some((t) => t.file)));
   }
 
@@ -1031,6 +1388,8 @@
     const all = state.tracks.length;
     const list = (a) => a.slice(0, 10).join('; ') + (a.length > 10 ? `; and ${a.length - 10} more` : '');
     log(`Song pack saved: ${r.file} (${r.packed} of ${all} song file${all === 1 ? '' : 's'}, ${window.HelperSongPack.sizeText(r.size)}). Copy it to the phone and open it with "Open session".`, r.packed === all ? 'good' : '');
+    if (r.clips) log(`${r.clips} video clip${r.clips === 1 ? '' : 's'} picked for songs went in the pack too.`);
+    if ((r.clipsMissing || []).length) log(`Video clip not found on this computer, so not in the pack: ${list(r.clipsMissing)}.`, 'err');
     if (r.downloaded) log(`${r.downloaded} YouTube song${r.downloaded === 1 ? ' was' : 's were'} downloaded for the pack.`);
     if (r.cleared) log(`Cleared ${r.cleared} downloaded song${r.cleared === 1 ? '' : 's'} the helper was keeping, since the pack has ${r.cleared === 1 ? 'it' : 'them'} now. Building the mixtape folder takes ${r.cleared === 1 ? 'it' : 'them'} out of the pack instead of downloading again, as long as the pack stays where you saved it.`);
     if (r.failed.length) {
@@ -1044,6 +1403,12 @@
     // One button opens all three: a session, a song pack from the phone, or a project made in Lazy Mixtape Maker.
     const r = await H.openSession();
     if (!r) return;
+    if (r.type === 'visuals') {
+      vis.loaded = false;
+      log(r.count ? `Added ${r.count} visual${r.count === 1 ? '' : 's'} from Lazy Mixtape Maker. Pick one for a song in its ✎ box (${r.total} of your own in all).`
+        : `Those visuals were already here (${r.total} of your own in all).`, 'good');
+      return;
+    }
     if (r.type === 'project') {
       const p = r.project;
       if (state.tracks.length && !confirm(`Open the Lazy Mixtape Maker project "${p.name}" in place of this list? Save this one first if you want to keep it.`)) return;
@@ -1052,6 +1417,7 @@
       return;
     }
     const s = r.session;
+    vis.loaded = false;   // a pack can bring visuals along
     await setSession(s);
     saveDraft();
     if (s.tracks.some((t) => t.source === 'device') && isDesktop) log('This session has songs from the phone that weren\'t packed with it. Press "Find phone songs" to find them on this computer.');
@@ -1126,8 +1492,13 @@
         const t = state.tracks.find((x) => x.id === m.id);
         if (t) Object.assign(t, { path: m.path, filename: m.filename });
       }
-      if ((res.moved || []).length) saveDraft();
-      $('btnApplyInfo').classList.toggle('hidden', !state.tracks.some(S.hasInfo));
+      // Clips picked for the video now sit in the mixtape's clips folder too.
+      for (const m of res.clipMoves || []) {
+        const t = state.tracks.find((x) => x.id === m.id);
+        if (t && m.clip) t.clip = { ...m.clip };
+      }
+      if ((res.moved || []).length || (res.clipMoves || []).length) saveDraft();
+      $('btnApplyInfo').classList.toggle('hidden', !state.tracks.some((t) => S.hasInfo(t) || t.visual));
       $('btnShowFolder').classList.remove('hidden');
       $('btnOpenLmm').classList.remove('hidden');
       if (res.failed.length) log(`Done with problems: ${res.done} songs ready, ${res.failed.length} failed. Press Build again to retry the failed ones.`, 'err');

@@ -6,6 +6,9 @@
 //   songs/<n> - <filename>   the song files, stored as they are (music is already compressed, so no deflate):
 //                            the phone's own songs, or from the desktop its songs, its downloaded YouTube songs
 //                            and copies of the songs in the Lazy Mixtape Maker project being edited
+//   clips/<n> - <filename>   video clips chosen as a song's visual (the song's `clip.packed` says which)
+//   visuals.lmmshaders       the visuals you added to Lazy Mixtape Maker yourself, in its own backup format, so
+//                            the phone knows what there is to choose from (the ones songs use are in the session too)
 //   covers/<key>.jpg         the cover pictures you chose in "Song info" (also kept inside the session itself;
 //                            these files are a second copy you can look at, and fill in if the session lacks one)
 //
@@ -19,6 +22,8 @@
   const EXT = '.lmmpack';
   const SESSION_ENTRY = 'session.lmmhelper';
   const SONG_DIR = 'songs/';
+  const CLIP_DIR = 'clips/';
+  const VISUALS_ENTRY = 'visuals.lmmshaders';
   const COVER_DIR = 'covers/';
   const COVER_ENTRY = /^covers\/([0-9a-f]{16})\.jpg$/;
 
@@ -118,13 +123,15 @@
   }
 
   // A pack's song path is trusted only if it's a plain file right inside songs/ (no "..", no folders).
-  function safeSongEntry(p) {
+  function safeSongEntry(p, dir = SONG_DIR) {
     p = String(p || '');
-    if (!p.startsWith(SONG_DIR)) return null;
-    const rest = p.slice(SONG_DIR.length);
+    if (!p.startsWith(dir)) return null;
+    const rest = p.slice(dir.length);
     if (!rest || /[\\/]/.test(rest) || rest === '.' || rest === '..' || /[\u0000-\u001f]/.test(rest)) return null;
     return p;
   }
+  const safeClipEntry = (p) => safeSongEntry(p, CLIP_DIR);
+  const clipEntryName = (index, filename) => CLIP_DIR + entryName(index, filename).slice(SONG_DIR.length);
 
   // ---------- zip writing ----------
   function dosTime(d) {
@@ -238,8 +245,9 @@
   // Puts the songs the phone still has into a pack. files: Map of key(track) -> File (or a lazy source).
   // Returns { blob, packed, missing, places }: missing are phone songs the phone has no file for; places is
   // key(track) -> { start, size }, where each song's bytes sit in the pack (the phone plays them from there later).
-  async function pack(session, files, Session, onProgress) {
-    const tracks = session.tracks.map((t) => ({ ...t }));
+  // A song's video clip goes in clips/ (files.get(clipKey(t))); `visuals` is a .lmmshaders text for the pack.
+  async function pack(session, files, Session, onProgress, { visuals = '' } = {}) {
+    const tracks = session.tracks.map((t) => ({ ...t, clip: t.clip ? { ...t.clip } : t.clip }));
     const entries = [];
     const missing = [];
     let n = 0;
@@ -257,6 +265,28 @@
       entries.push({ name: t.packed, blob: f });
       n++;
     });
+    // video clips: one copy each, however many songs use it
+    const clipAt = new Map();
+    let clips = 0;
+    tracks.forEach((t, i) => {
+      if (t.visual !== '@clip' || !t.clip) return;
+      delete t.clip.packed;
+      const k = clipKey(t);
+      if (clipAt.has(k)) {
+        t.clip.packed = clipAt.get(k);
+        return;
+      }
+      const f = files.get(k);
+      if (!f) {
+        missing.push({ ...t, missingClip: true });
+        return;
+      }
+      t.clip.packed = clipEntryName(i, t.clip.filename || f.name);
+      clipAt.set(k, t.clip.packed);
+      entries.push({ name: t.clip.packed, blob: f });
+      clips++;
+    });
+    if (visuals) entries.push({ name: VISUALS_ENTRY, blob: new Blob([visuals], { type: 'application/json' }) });
     const text = Session.serialize({ ...session, tracks });
     entries.unshift(...coverEntries(Session.parse(text)));
     entries.unshift({ name: SESSION_ENTRY, blob: new Blob([text], { type: 'application/json' }) });
@@ -264,7 +294,8 @@
     const blob = await buildZip(entries, onProgress, at);
     const places = new Map();
     for (const t of tracks) if (t.packed && at.has(t.packed)) places.set(key(t), at.get(t.packed));
-    return { blob, packed: n, missing, places };
+    for (const t of tracks) if (t.clip && t.clip.packed && at.has(t.clip.packed)) places.set(clipKey(t), at.get(t.clip.packed));
+    return { blob, packed: n, clips, missing, places };
   }
 
   // ---------- zip reading (on the phone, to open a pack it saved or was sent) ----------
@@ -330,11 +361,16 @@
     const songs = new Map();
     const places = new Map();   // entry name -> { start, size } for songs stored as they are (not compressed)
     const covers = new Map();
+    let visuals = '';
     for (const e of entries) {
       const n = e.name.startsWith(prefix) ? e.name.slice(prefix.length) : e.name;
-      if (safeSongEntry(n) && e.blob.size === e.size) {
+      if ((safeSongEntry(n) || safeClipEntry(n)) && e.blob.size === e.size) {
         songs.set(n, e.blob);
         if (e.start >= 0) places.set(n, { start: e.start, size: e.size });
+      }
+      if (n === VISUALS_ENTRY && e.size <= 64 * 1024 * 1024 && e.blob.size === e.size) {
+        const b = new Uint8Array(await e.blob.arrayBuffer());
+        if (crcUpdate(0, b) === e.crc) visuals = new TextDecoder('utf-8').decode(b);
       }
       const c = COVER_ENTRY.exec(n);
       if (c && e.size <= 2 * 1024 * 1024 && e.blob.size === e.size) {
@@ -342,7 +378,7 @@
         if (crcUpdate(0, b) === e.crc) covers.set(c[1], b);
       }
     }
-    return { text: mergeCovers(new TextDecoder('utf-8').decode(bytes), covers), songs, covers, places };
+    return { text: mergeCovers(new TextDecoder('utf-8').decode(bytes), covers), songs, covers, places, visuals };
   }
 
   async function isZip(blob) {
@@ -358,11 +394,17 @@
     return `${t.filename || ''}|${Number(t.size) || 0}`;
   }
 
+  // A song's own video clip, by its name and size (the same clip picked for two songs is one file).
+  function clipKey(t) {
+    const c = (t && t.clip) || {};
+    return `clip|${c.filename || ''}|${Number(c.size) || 0}`;
+  }
+
   function sizeText(bytes) {
     if (bytes >= 1e9) return (bytes / 1e9).toFixed(1) + ' GB';
     if (bytes >= 1e6) return Math.round(bytes / 1e6) + ' MB';
     return Math.max(1, Math.round(bytes / 1e3)) + ' KB';
   }
 
-  return { EXT, SESSION_ENTRY, SONG_DIR, COVER_DIR, COVER_ENTRY, LIMIT, coverEntries, mergeCovers, b64ToBytes, bytesToB64, crcUpdate, crcOfBlob, bytesOf, lazyJoin, entryName, safeSongEntry, buildZip, pack, readZip, unpackLazy, isZip, key, sizeText };
+  return { EXT, SESSION_ENTRY, SONG_DIR, CLIP_DIR, VISUALS_ENTRY, safeClipEntry, clipEntryName, clipKey, COVER_DIR, COVER_ENTRY, LIMIT, coverEntries, mergeCovers, b64ToBytes, bytesToB64, crcUpdate, crcOfBlob, bytesOf, lazyJoin, entryName, safeSongEntry, buildZip, pack, readZip, unpackLazy, isZip, key, sizeText };
 });

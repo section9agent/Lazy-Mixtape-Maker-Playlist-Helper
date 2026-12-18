@@ -2,13 +2,15 @@
 // The Android app saves these; the desktop app opens them and does the downloading and copying.
 // Plain JSON so it's easy to read, share and fix by hand.
 (function (root, factory) {
-  const api = factory();
+  const api = factory(root);
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.HelperSession = api;
-})(typeof self !== 'undefined' ? self : this, function () {
+})(typeof self !== 'undefined' ? self : this, function (root) {
+  const Visuals = typeof module === 'object' && module.exports ? require('./visuals') : root.HelperVisuals;
   const FORMAT = 'lmm-playlist-helper-session';
-  const VERSION = 3;    // 2 added edits to a Lazy Mixtape Maker project (`project` and "lmm" songs);
-                        // 3 added song info: your own title / artist, cover pictures and "remove vocals"
+  const VERSION = 4;    // 2 added edits to a Lazy Mixtape Maker project (`project` and "lmm" songs);
+                        // 3 added song info: your own title / artist, cover pictures and "remove vocals";
+                        // 4 added each song's visual in the video: a shader, or a video clip of your own
   const EXT = '.lmmhelper';
 
   // Where a song comes from:
@@ -32,6 +34,22 @@
   const COVER_KEY = /^[0-9a-f]{16}$/;
   const COVER_MAX_B64 = 2 * 1024 * 1024;
 
+  // A song's picture in Lazy Mixtape Maker's video (see visuals.js): no `visual` lets Lazy Mixtape Maker choose,
+  // "@video" is a music video's own picture, "@clip" loops `clip` (a video file of yours), anything else is the id
+  // of a visual in Lazy Mixtape Maker's library. The visuals you added yourself that songs use travel in the
+  // session's `shaders`, so the other app and Lazy Mixtape Maker have their code.
+  function cleanClip(c) {
+    if (!c || typeof c !== 'object') return null;
+    const out = { filename: str(c.filename).split(/[\\/]/).pop(), size: num(c.size) };
+    if (!out.filename) return null;
+    if (c.path) out.path = str(c.path);                       // where it is on this computer (or the phone's own copy)
+    if (cleanPacked(c.packed, 'clips')) out.packed = cleanPacked(c.packed, 'clips');   // in a song pack: where its file is
+    if (c.computerPath) out.computerPath = str(c.computerPath);      // where it was on the computer that packed it
+    if (c.device) out.device = true;                          // picked on a phone
+    if (c.fromPack) out.fromPack = true;                      // unpacked from a song pack by this helper (can be moved)
+    return out;
+  }
+
   let counter = 0;
   function newId() {
     counter = (counter + 1) % 1e6;
@@ -49,10 +67,11 @@
 
   const YT_URL = /^https:\/\/(music\.|www\.|m\.)?youtube\.com\/|^https:\/\/youtu\.be\//;
 
-  // In a song pack (.lmmpack), where a song's file is: always a plain file in songs/.
-  function cleanPacked(p) {
+  // In a song pack (.lmmpack), where a song's file is: always a plain file in songs/ (a video clip's, in clips/).
+  function cleanPacked(p, dir = 'songs') {
     p = str(p);
-    return /^songs\/[^\\/\u0000-\u001f]+$/.test(p) && !/^songs\/\.\.?$/.test(p) ? p : '';
+    const re = new RegExp(`^${dir}/[^\\\\/\\u0000-\\u001f]+$`);
+    return re.test(p) && !new RegExp(`^${dir}/\\.\\.?$`).test(p) ? p : '';
   }
 
   function cleanTrack(t) {
@@ -71,6 +90,14 @@
     if (t.infoEdited) out.infoEdited = true;
     if (t.cover === '' || COVER_KEY.test(str(t.cover))) out.cover = str(t.cover);
     if (t.noVocals) out.noVocals = true;
+    const visual = str(t.visual);
+    if (visual === '@clip') {
+      const clip = cleanClip(t.clip);
+      if (clip) {
+        out.visual = '@clip';
+        out.clip = clip;
+      }
+    } else if (visual === '@video' || (visual && Visuals.validId(visual))) out.visual = visual;
     if (/^[0-9a-f]{12}$/.test(str(t.tagged))) out.tagged = str(t.tagged);   // the song info written into `file` (main/tagger.js)
     // A YouTube song the desktop downloaded and packed as a file: where it came from, so it keeps its picture,
     // the phone can still play it from YouTube without the file, and it stays the same song for the duplicate check.
@@ -130,6 +157,20 @@
     return !!(t.infoEdited || t.noVocals || t.cover !== undefined);
   }
 
+  // Only the visuals songs use, and only ones that are whole.
+  function cleanShaders(shaders, tracks) {
+    const used = new Set(tracks.map((t) => t.visual).filter((v) => v && !v.startsWith('@') && !Visuals.isBuiltinId(v)));
+    const out = {};
+    if (shaders && typeof shaders === 'object') {
+      for (const k of Object.keys(shaders)) {
+        if (!used.has(k)) continue;
+        const c = Visuals.cleanShader({ ...shaders[k], id: k });
+        if (c) out[k] = c;
+      }
+    }
+    return out;
+  }
+
   // Only well-formed pictures that a song uses are kept.
   function cleanCovers(covers, tracks) {
     const used = new Set(tracks.map((t) => t.cover).filter(Boolean));
@@ -143,7 +184,7 @@
     return out;
   }
 
-  function create(name, tracks = [], settings = {}, app = {}, project = null, covers = null) {
+  function create(name, tracks = [], settings = {}, app = {}, project = null, covers = null, shaders = null) {
     const s = {
       format: FORMAT,
       version: 1,
@@ -157,22 +198,26 @@
     if (p) {
       // older helpers can't do project edits (version 2) or keep each song's vocals setting (version 3),
       // so they say "update the app" instead
-      s.version = VERSION;
+      s.version = Math.max(s.version, 3);
       s.project = p;
     } else if (s.tracks.some((t) => t.source === 'lmm')) {
       throw new Error('Songs from a Lazy Mixtape Maker project need the project they came from');
     }
     if (s.tracks.some(hasInfo)) {
-      s.version = VERSION;   // an older helper would quietly lose the song info, so it says "update the app" instead
+      s.version = Math.max(s.version, 3);   // an older helper would quietly lose the song info, so it says "update the app" instead
       s.covers = cleanCovers(covers, s.tracks);
       // a picture that didn't come along means "the file's own cover" rather than a broken link
       for (const t of s.tracks) if (t.cover && !s.covers[t.cover]) delete t.cover;
+    }
+    if (s.tracks.some((t) => t.visual)) {
+      s.version = 4;   // an older helper would quietly lose the visuals
+      s.shaders = cleanShaders(shaders, s.tracks);
     }
     return s;
   }
 
   function serialize(session) {
-    const s = create(session.name, session.tracks, session.settings, session.app, session.project, session.covers);
+    const s = create(session.name, session.tracks, session.settings, session.app, session.project, session.covers, session.shaders);
     s.created = session.created || s.created;
     s.saved = new Date().toISOString();
     return JSON.stringify(s, null, 2);
@@ -187,14 +232,15 @@
     }
     if (!doc || doc.format !== FORMAT) throw new Error("This isn't a playlist helper session");
     if ((doc.version || 0) > VERSION) throw new Error('This session was saved by a newer version of the helper. Update the app to open it.');
-    const s = create(doc.name, Array.isArray(doc.tracks) ? doc.tracks : [], doc.settings || {}, doc.app || {}, doc.project, doc.covers);
+    const s = create(doc.name, Array.isArray(doc.tracks) ? doc.tracks : [], doc.settings || {}, doc.app || {}, doc.project, doc.covers, doc.shaders);
     s.created = doc.created || s.created;
     if (doc.saved) s.saved = doc.saved;
     // A project edit from before the vocals setting existed says nothing about vocals, so the project's own
     // setting stays. (Not saved with the session: it only matters while this one is open.)
     if (s.project && (doc.version || 0) < 3) Object.defineProperty(s, 'keepProjectVocals', { value: true });
+    if (s.project && (doc.version || 0) < 4) Object.defineProperty(s, 'keepProjectVisuals', { value: true });   // made before visuals: the project's stay
     return s;
   }
 
-  return { FORMAT, VERSION, EXT, SOURCES, DEFAULT_SETTINGS, COVER_KEY, newId, cleanTrack, cleanProject, hasInfo, cleanCovers, create, serialize, parse };
+  return { FORMAT, VERSION, EXT, SOURCES, DEFAULT_SETTINGS, COVER_KEY, newId, cleanTrack, cleanProject, hasInfo, cleanCovers, cleanClip, cleanShaders, create, serialize, parse };
 });

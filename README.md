@@ -108,6 +108,24 @@ Edited songs show their cover in the list and a pink ✎. Where the info goes:
 - **Projects made in Lazy Mixtape Maker**: the helper shows the info the project already has, and **Save to project**
   writes your changes into it. A change to song info or vocals only is saved without re-planning the mix.
 
+## What plays in the video
+
+The **✎** box's **In the video** part picks what Lazy Mixtape Maker shows behind the song when it makes a video of the
+mix: let Lazy Mixtape Maker choose (the default), a visual from its library (built-in or one you added), a music
+video's own picture, or a video clip of your own, which loops silently for the whole song. A preview shows how it'll
+look, with the song's title card on top; Shadertoy visuals run live, and **▶ Play the song with it** makes them move
+to the song. MilkDrop and Jaguar CD visuals can't be previewed here, but Lazy Mixtape Maker plays them.
+
+- **Computer**: your own visuals are read from Lazy Mixtape Maker's folder (`%APPDATA%\LazyMixtapeMaker`,
+  `~/Library/Application Support/LazyMixtapeMaker`, `~/.local/share/LazyMixtapeMaker`, or `LMM_DATA_DIR`).
+- **Phone**: export your visuals in Lazy Mixtape Maker and open the `.lmmshaders` file with **Open session**, or open
+  a pack from the computer, which brings them along.
+- Packs and sessions carry the choices, the clips (in `clips/`) and your own visuals. **Save to project** and **Put
+  song info into a saved mix…** write them into a `.lmm` the way Lazy Mixtape Maker keeps them, with clips copied into
+  the mix's `clips` folder. A plain `.m3u8` can't carry visuals.
+- Songs you leave on "Let Lazy Mixtape Maker choose" are still picked by Lazy Mixtape Maker, and may come out different
+  once some songs in the mix have their own choice.
+
 ## Phone to computer
 
 The phone app does everything the desktop app does except download and save into a mix: search, YouTube and

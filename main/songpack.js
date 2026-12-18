@@ -159,7 +159,7 @@ function unpackedList(dir) {
 
 // Opens a pack. Returns { session, dir, unpacked, reused, missing }.
 // dirFor(session) can choose where the songs go (the mixtape's own folder, say); otherwise beside the pack.
-async function open(file, { dir, dirFor, onEvent } = {}) {
+async function open(file, { dir, dirFor, clipsDirFor, onEvent } = {}) {
   const entries = readEntries(file);
   const sessEntry = entries.find((e) => e.name === Pack.SESSION_ENTRY)
     || entries.find((e) => /(^|\/)[^/]+\.lmmhelper$/i.test(e.name));
@@ -222,7 +222,7 @@ async function open(file, { dir, dirFor, onEvent } = {}) {
           id: t.id, source: 'local', title: t.title, artist: t.artist, album: t.album, duration: t.duration,
           path: t.computerPath, filename: path.basename(t.computerPath), size: st.size,
           infoEdited: t.infoEdited, cover: t.cover, noVocals: t.noVocals,
-          ytUrl: t.ytUrl, thumbnail: t.thumbnail, kind: t.kind,
+          ytUrl: t.ytUrl, thumbnail: t.thumbnail, kind: t.kind, visual: t.visual, clip: t.clip,
         });
         continue;
       }
@@ -263,14 +263,69 @@ async function open(file, { dir, dirFor, onEvent } = {}) {
       id: t.id, source: 'local', title: t.title, artist: t.artist, album: t.album, duration: t.duration,
       path: dest, filename: base, size: entry.usize, fromPack: true,
       infoEdited: t.infoEdited, cover: t.cover, noVocals: t.noVocals,   // your song info comes along
-      ytUrl: t.ytUrl, thumbnail: t.thumbnail, kind: t.kind,
+      ytUrl: t.ytUrl, thumbnail: t.thumbnail, kind: t.kind, visual: t.visual, clip: t.clip,
     });
   }
-  const out = Session.create(session.name, tracks, session.settings, session.app, session.project, session.covers);
+  // Video clips picked as songs' visuals: used where they are if this computer packed them and they're still
+  // there, otherwise unpacked into the mixtape's (or project's) "clips" folder, one copy each.
+  const clipsDir = (clipsDirFor && clipsDirFor(session)) || path.join(dir, 'clips');
+  const clipDone = new Map();
+  let clipsUnpacked = 0;
+  const missingClips = [];
+  for (const t of tracks) {
+    if (t.visual !== '@clip' || !t.clip) continue;
+    const c = t.clip;
+    const safe = c.packed && Pack.safeClipEntry(c.packed);
+    const entry = safe && (byName.get(prefix + safe) || byName.get(safe));
+    if (!entry) {
+      if (!c.path || !fileSize(c.path)) missingClips.push(t);
+      const { packed, ...rest } = c;
+      t.clip = rest;
+      continue;
+    }
+    if (clipDone.has(safe)) {
+      t.clip = { ...clipDone.get(safe) };
+      continue;
+    }
+    let got = null;
+    if (c.computerPath && path.isAbsolute(c.computerPath) && fileSize(c.computerPath) === entry.usize) {
+      got = { filename: path.basename(c.computerPath), size: entry.usize, path: c.computerPath };
+    } else {
+      fs.mkdirSync(clipsDir, { recursive: true });
+      const own = String(c.filename || '').split(/[\\/]/).pop() || path.basename(safe).replace(/^\d+ - /, '');
+      const ext = path.extname(own);
+      const stem = Names.safeName(path.basename(own, ext), 150) || 'clip';
+      let dest = '';
+      let reuse = false;
+      for (let n = 1; n < 1000 && !dest; n++) {
+        const cand = path.join(clipsDir, `${stem}${n > 1 ? ` (${n})` : ''}${ext}`);
+        const sz = fs.existsSync(cand) ? fileSize(cand) : -1;
+        if (sz < 0) dest = cand;
+        else if (sz === entry.usize) {
+          dest = cand;
+          reuse = true;
+        }
+      }
+      if (!dest) throw new Error(`Couldn't find a free file name for the clip "${stem}" in ${clipsDir}`);
+      if (!reuse) {
+        if (onEvent) onEvent({ type: 'unpack', title: `clip ${path.basename(dest)}`, done: clipsUnpacked, total: 0 });
+        await extractTo(file, entry, dest);
+        clipsUnpacked++;
+        const list = unpackedList(clipsDir);
+        if (!list.includes(path.basename(dest))) fs.writeFileSync(path.join(clipsDir, UNPACKED_LIST), JSON.stringify([...list, path.basename(dest)]), 'utf8');
+      }
+      got = { filename: path.basename(dest), size: entry.usize, path: dest, fromPack: true };
+    }
+    clipDone.set(safe, got);
+    t.clip = { ...got };
+  }
+  // the visuals you added to Lazy Mixtape Maker on the computer that made the pack (only kept for the session:
+  // the ones songs use are what matter, and those are in the session already)
+  const out = Session.create(session.name, tracks, session.settings, session.app, session.project, session.covers, session.shaders);
   out.created = session.created;
   return {
     session: out,
-    dir, unpacked, reused, missing,
+    dir, unpacked, reused, missing, clipsUnpacked, missingClips, clipsDir,
   };
 }
 
@@ -339,7 +394,7 @@ function findDownload(dir, t, exts) {
 // uses the files where they are. A downloaded YouTube song also remembers its link and picture.
 // Returns { file, packed, downloaded, missing, failed, left, size, songsDir }: missing are your songs whose file is
 // gone, failed are YouTube songs that couldn't be downloaded (they stay links), left are songs with no file to send.
-async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, settings = {}, outputDir, signal, packs = [] } = {}) {
+async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, settings = {}, outputDir, signal, packs = [], visuals = '' } = {}) {
   const set = { ...Session.DEFAULT_SETTINGS, ...(session.settings || {}), ...settings };
   const songsDir = downloadsDir(outputDir, file);
   const work = path.join(songsDir, '.downloading');
@@ -446,7 +501,22 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
     // leftovers in .downloading are harmless
   }
   if (stopped()) throw new Error('Stopped');
-  const res = await Pack.pack({ ...session, tracks }, files, Session, onProgress);
+  // video clips picked as songs' visuals go along, each remembering where it is on this computer
+  const clipsMissing = [];
+  for (let i = 0; i < tracks.length; i++) {
+    const t = tracks[i];
+    if (t.visual !== '@clip' || !t.clip) continue;
+    const c = t.clip;
+    const where = (c.path && fileSize(c.path) && c.path) || (c.computerPath && path.isAbsolute(c.computerPath) && fileSize(c.computerPath) && c.computerPath) || '';
+    if (!where) {
+      clipsMissing.push(`${Names.displayName(t)} (clip ${c.filename})`);
+      continue;
+    }
+    const clip = { filename: path.basename(where), size: fileSize(where), computerPath: where };
+    tracks[i] = { ...t, clip };
+    files.set(Pack.clipKey(tracks[i]), await fs.openAsBlob(where));
+  }
+  const res = await Pack.pack({ ...session, tracks }, files, Session, onProgress, { visuals });
   const tmp = `${file}.saving-${process.pid}`;
   try {
     await pipeline(Readable.fromWeb(res.blob.stream()), fs.createWriteStream(tmp));
@@ -473,7 +543,7 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
   } catch (e) {
     // not empty: other mixes' downloads
   }
-  return { file, packed: res.packed, downloaded, missing, failed, left, size: res.blob.size, songsDir, cleared };
+  return { file, packed: res.packed, clips: res.clips, clipsMissing, downloaded, missing, failed, left, size: res.blob.size, songsDir, cleared };
 }
 
 // Finds YouTube songs inside saved packs, so Build can take them from there instead of downloading them again.

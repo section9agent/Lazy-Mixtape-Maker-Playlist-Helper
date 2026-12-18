@@ -11,6 +11,7 @@
   const Pack = window.HelperSongPack;
   const Sp = window.HelperSpotify;
   const SI = window.HelperSongInfo;
+  const V = window.HelperVisuals;
   // The song files picked (or opened in a pack) in this run of the app. Each also gets a kept copy; see
   // "songs kept on the phone" below.
   const picked = new Map();
@@ -214,6 +215,7 @@
   let keepTotal = 0;
   let keepDone = 0;
   let keepSkipped = false;
+  let keepClips = false;   // a video clip is among the files being kept
 
   function keptIndex() {
     try {
@@ -266,6 +268,7 @@
     if (keepQueue.some((q) => q.key === key)) return;
     keepQueue.push({ key, file, name: name || file.name || '' });
     keepTotal++;
+    if (String(key).startsWith('clip')) keepClips = true;
     if (!keeping) runKeepQueue();
   }
 
@@ -296,13 +299,14 @@
       if (keepTotal > 3 && (Date.now() - lastNote > 4000 || !keepQueue.length)) {
         lastNote = Date.now();
         note(keepQueue.length
-          ? `Keeping the songs on this phone so they still play after you switch apps: ${keepDone} of ${keepTotal}`
-          : `Kept ${keepDone} song${keepDone === 1 ? '' : 's'} on this phone until you save a pack, so they play even after the app is closed.`, keepQueue.length ? '' : 'good');
+          ? `Keeping the song files on this phone so they still play after you switch apps: ${keepDone} of ${keepTotal}`
+          : `Kept ${keepDone} file${keepDone === 1 ? '' : 's'} on this phone until you save a pack, so the songs${keepClips ? ' and clips' : ''} play even after the app is closed.`, keepQueue.length ? '' : 'good');
       }
     }
     keepTotal = 0;
     keepDone = 0;
     keepSkipped = false;
+    keepClips = false;
     keeping = false;
   }
 
@@ -323,8 +327,8 @@
 
   // Something the player can play for a kept song. A private copy streams from the app's storage; a song inside
   // a saved pack is read out of the pack first.
-  let packPreviewUrl = '';
-  async function keptPlayable(key) {
+  const packPreviewUrl = {};   // one for the song, one for a clip, so playing one doesn't stop the other
+  async function keptPlayable(key, slot = 'song') {
     const k = keptIndex()[key];
     if (!k) return null;
     if (!k.pack) return k.uri && Cap && Cap.convertFileSrc ? Cap.convertFileSrc(k.uri) : null;
@@ -336,22 +340,30 @@
     } catch (e) {
       throw new Error(`This song was in the pack ${k.pack.split('/').pop()}, but the pack isn't there any more (or was changed). Open a pack with this song, or add the song again from the phone.`);
     }
-    if (packPreviewUrl) URL.revokeObjectURL(packPreviewUrl);
-    packPreviewUrl = URL.createObjectURL(new Blob(parts, { type: k.type || '' }));
-    return packPreviewUrl;
+    if (packPreviewUrl[slot]) URL.revokeObjectURL(packPreviewUrl[slot]);
+    packPreviewUrl[slot] = URL.createObjectURL(new Blob(parts, { type: k.type || '' }));
+    return packPreviewUrl[slot];
   }
 
   // Every song file the phone has: picked this run, or kept (read only when the pack is built).
   function allFiles(tracks) {
     const out = new Map(picked);
-    for (const t of tracks) {
-      if (t.source !== 'device' && t.source !== 'lmm') continue;
-      const k = Pack.key(t);
+    for (const k of usedKeys(tracks)) {
       if (out.has(k)) continue;
       const src = keptSource(k);
       if (src) out.set(k, src);
     }
     return out;
+  }
+
+  // The keys of every file the list needs on the phone: its own songs, and the video clips picked for songs.
+  function usedKeys(tracks) {
+    const keys = new Set();
+    for (const t of tracks || []) {
+      if (t.source === 'device' || t.source === 'lmm') keys.add(Pack.key(t));
+      if (t.visual === '@clip' && t.clip && t.clip.filename) keys.add(Pack.clipKey(t));
+    }
+    return keys;
   }
 
   // After a pack is saved in Documents: its songs are played from it from now on, and their copies are deleted.
@@ -384,7 +396,7 @@
         const txt = localStorage.getItem('lmmh-draft');
         tracks = txt ? S.parse(txt).tracks : [];
       }
-      used = new Set(tracks.filter((t) => t.source === 'device' || t.source === 'lmm').map((t) => Pack.key(t)));
+      used = usedKeys(tracks);
     } catch (e) {
       return 0;   // a draft that can't be read: keep everything
     }
@@ -488,14 +500,19 @@
     const name = N.safeName(session.name || 'mixtape', 60) + Pack.EXT;
     const devices = session.tracks.filter((t) => t.source === 'device');
     let last = -1;
+    const lib = await visualStore();
     const res = await Pack.pack(session, allFiles(session.tracks), S, (done, total) => {
       const pct = Math.floor((done / Math.max(total, 1)) * 100);
       if (pct >= last + 25) {
         last = pct;
         log(`Checking the song files… ${pct}%`);
       }
-    });
+    }, { visuals: lib.shaders.length ? V.makeBackup(lib.shaders, lib.media) : '' });
     if (devices.length) log(`Packing ${res.packed} song file${res.packed === 1 ? '' : 's'} from this phone (${Pack.sizeText(res.blob.size)}).`);
+    if (res.clips) log(`Packing ${res.clips} video clip${res.clips === 1 ? '' : 's'} picked for songs.`);
+    const lostClips = res.missing.filter((t) => t.missingClip);
+    res.missing = res.missing.filter((t) => !t.missingClip);
+    if (lostClips.length) log(`${lostClips.length} video clip${lostClips.length === 1 ? " isn't" : "s aren't"} on this phone any more, so not in the pack: ${lostClips.map((t) => t.clip.filename).join(', ')}. Pick ${lostClips.length === 1 ? 'it' : 'them'} again in the song's ✎ box to include ${lostClips.length === 1 ? 'it' : 'them'}.`, 'err');
     if (res.missing.length) {
       log(`${res.missing.length} phone song${res.missing.length === 1 ? " isn't" : "s aren't"} on this phone any more, so ${res.missing.length === 1 ? "it isn't" : "they aren't"} in the pack. Add ${res.missing.length === 1 ? 'it' : 'them'} again to include ${res.missing.length === 1 ? 'it' : 'them'}; otherwise the computer looks in its music folders.`, 'err');
     }
@@ -535,8 +552,10 @@
     const [f] = await pick('*/*', false);
     if (!f) return null;
     if (await Pack.isZip(f)) {
-      const { text, songs, places } = await Pack.unpackLazy(f);
+      const { text, songs, places, visuals } = await Pack.unpackLazy(f);
       const session = S.parse(text);
+      // the pack's list of visuals (the computer's Lazy Mixtape Maker library) joins the phone's
+      if (visuals) await addVisuals(visuals).catch(() => 0);
       // A pack this app saved: its songs stay in it. Any other pack (one from the computer, say): copies are kept
       // until you save a pack here.
       const rel = await ownPack(f);
@@ -548,12 +567,24 @@
           inPack.set(Pack.key(t), places.get(t.packed));
         } else remember(Pack.key(t), songs.get(t.packed), t.filename || t.packed);
       }
+      // the video clips picked for songs, the same way
+      for (const t of session.tracks) {
+        if (t.visual !== '@clip' || !t.clip || !t.clip.packed || !songs.has(t.clip.packed)) continue;
+        const k = Pack.clipKey(t);
+        if (inPack.has(k) || picked.has(k)) continue;
+        if (rel && places.has(t.clip.packed)) {
+          picked.set(k, songs.get(t.clip.packed));
+          inPack.set(k, places.get(t.clip.packed));
+        } else remember(k, songs.get(t.clip.packed), t.clip.filename || t.clip.packed);
+      }
       if (inPack.size) {
         const idx = keptIndex();
         const drop = [];
         for (const [key, at] of inPack) {
           if (idx[key] && idx[key].path) drop.push(idx[key].path);
-          idx[key] = { pack: rel, packSize: f.size, start: at.start, size: at.size, name: (session.tracks.find((t) => Pack.key(t) === key) || {}).filename || '', type: '' };
+          const song = session.tracks.find((t) => Pack.key(t) === key);
+          const clipOf = !song && session.tracks.find((t) => t.clip && Pack.clipKey(t) === key);
+          idx[key] = { pack: rel, packSize: f.size, start: at.start, size: at.size, name: song ? song.filename || '' : clipOf ? clipOf.clip.filename || '' : '', type: '' };
         }
         setKeptIndex(idx);
         for (const p of drop) await delCopy(p);
@@ -561,6 +592,11 @@
       return { type: 'session', session };
     }
     const text = await f.text();
+    // A visuals backup exported from Lazy Mixtape Maker: the visuals you added there, for the song picker.
+    if (/\.lmmshaders$/i.test(f.name || '') || /^\s*\{\s*"lmm_shader_backup"/.test(text.slice(0, 200))) {
+      const n = await addVisuals(text);
+      return { type: 'visuals', count: n.added, total: n.total };
+    }
     // Lazy Mixtape Maker writes NaN into its projects, which plain JSON.parse refuses, so look for its format
     // marker near the start (as the desktop does) and let LmmProject.parse read it.
     if (text.slice(0, 400).includes('"' + window.LmmProject.FORMAT + '"')) {
@@ -597,6 +633,68 @@
     return { b64: await base64Of(blob), type: blob.type || 'image/jpeg' };
   }
 
+  // ---------- visuals for the video ----------
+  // The phone has no Lazy Mixtape Maker, so its list of visuals is the built-in ones plus whatever it was given:
+  // a visuals backup exported from Lazy Mixtape Maker (opened with "Open session"), or the list a pack from the
+  // computer carries. It's kept in the app's private storage as one .lmmshaders file.
+  const VIS_FILE = 'visuals/library.lmmshaders';
+  let visCache = null;
+
+  async function visualStore() {
+    if (visCache) return visCache;
+    let text = '';
+    try {
+      if (P.Filesystem) text = String((await P.Filesystem.readFile({ path: VIS_FILE, directory: 'DATA', encoding: 'utf8' })).data || '');
+      else text = localStorage.getItem('lmmh-visuals') || '';
+    } catch (e) {
+      text = '';   // none yet
+    }
+    try {
+      visCache = text ? V.parseBackup(text) : { shaders: [], media: {} };
+    } catch (e) {
+      visCache = { shaders: [], media: {} };
+    }
+    return visCache;
+  }
+
+  // Adds the visuals in a backup to the phone's list (a visual with the same id is replaced by the newer one).
+  async function addVisuals(text) {
+    const got = V.parseBackup(text);
+    const have = await visualStore();
+    const byId = new Map(have.shaders.map((x) => [x.id, x]));
+    let added = 0;
+    for (const sh of got.shaders) {
+      if (!byId.has(sh.id)) added++;
+      byId.set(sh.id, sh);
+    }
+    const next = { shaders: [...byId.values()], media: { ...have.media, ...got.media } };
+    const out = V.makeBackup(next.shaders, next.media);
+    if (P.Filesystem) await P.Filesystem.writeFile({ path: VIS_FILE, data: out, directory: 'DATA', encoding: 'utf8', recursive: true });
+    else localStorage.setItem('lmmh-visuals', out);
+    visCache = next;
+    return { added, total: next.shaders.length };
+  }
+
+  // A video clip of your own for a song. Kept on the phone like a song, and packed with the songs.
+  async function pickClip() {
+    const exts = V.CLIP_EXTS;
+    const [f] = await pick(exts.join(',') + ',video/*', false);
+    if (!f) return null;
+    const ext = (/\.[^.]+$/.exec(f.name || '') || [''])[0].toLowerCase();
+    if (!exts.includes(ext)) throw new Error(`Lazy Mixtape Maker uses clips in these kinds of video file: ${exts.join(', ')}`);
+    const clip = { filename: f.name, size: f.size };
+    remember(Pack.clipKey({ clip }), f, f.name);
+    return { ...clip, url: URL.createObjectURL(f) };
+  }
+
+  async function clipUrl(clip) {
+    if (!clip) return '';
+    const k = Pack.clipKey({ clip });
+    const f = picked.get(k);
+    if (f) return URL.createObjectURL(f);
+    return (await keptPlayable(k, 'clip')) || '';
+  }
+
   const unsupported = () => Promise.reject(new Error('This happens in the desktop app'));
 
   window.helper = {
@@ -623,6 +721,12 @@
     coverImage,
     fileCover: async () => null,   // the phone can't look inside song files; the box says the file's own cover is used
     applyInfoToMix: unsupported,
+    visualsLibrary: async () => {
+      const lib = await visualStore();
+      return { shaders: lib.shaders, media: lib.media, found: lib.shaders.length > 0, from: 'phone' };
+    },
+    pickClip,
+    clipUrl,
     // Songs and music videos (Lazy Mixtape Maker reads MP4, MKV, MOV, WEBM, AVI and M4V too).
     pickFiles: async () => Promise.all((await pick('audio/*,video/*', true)).map(deviceTrack)),
     pickFolder: unsupported,

@@ -315,6 +315,32 @@ test('real Lazy Mixtape Maker: reads the song info the helper wrote', { skip: !l
   assert.match(chk.out, /OK/);
 });
 
+test('real Lazy Mixtape Maker: picks the visuals and clips the helper chose, with your own shader brought along', { skip: !lmmSrc && 'LMM_SRC not set' }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lmmreal-'));
+  const file = execFileSync(python, [path.join(REAL, 'make_session.py'), root], { env: { ...process.env, LMM_SRC: lmmSrc } }).toString().trim();
+  const t = LP.summarize(pe.readProject(file).doc).tracks.map((x) => S.cleanTrack({ ...x, id: x.uid }));
+  const clip = path.join(root, 'Rain Loop.mp4');
+  fs.writeFileSync(clip, Buffer.alloc(2048, 1));
+  const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da6364f8ff3f0005fe02fea7d6a5d70000000049454e44ae426082', 'hex').toString('base64');
+  const own = { id: 'a1b2c3d4e5f6', name: 'Neon Grid', source: '', origin: 'user', energy: 'high',
+    passes: [{ name: 'Image', type: 'image', code: 'void mainImage(out vec4 c, in vec2 p){ c = texture(iChannel0, p / iResolution.xy); }', inputs: { 0: 'texture:neon-grid.png' } }],
+    _media: { 'neon-grid.png': PNG } };
+  t[0] = { ...t[0], visual: own.id };
+  t[1] = { ...t[1], visual: '@clip', clip: { filename: 'Rain Loop.mp4', size: 2048, path: clip } };
+  t[2] = { ...t[2], visual: 'builtin:plasma' };
+  t[3] = { ...t[3], visual: '' };   // LMM chooses
+  const res = await pe.save({ file, items: t, shaders: { [own.id]: own }, runLmm: async () => { throw new Error('not needed'); } });
+  assert.ok(res.visuals > 0);
+  const want = { [t[0].uid]: own.id, [t[1].uid]: '@clip:' + path.join(path.dirname(file), 'clips', 'Rain Loop.mp4'), [t[2].uid]: 'builtin:plasma', [t[3].uid]: null };
+  const wf = path.join(root, 'expect-vis.json');
+  fs.writeFileSync(wf, JSON.stringify(want));
+  const data = path.join(root, 'lmm-data');
+  fs.mkdirSync(data);
+  const chk = await runPy([path.join(REAL, 'check_visuals.py'), file, wf, data]);
+  assert.strictEqual(chk.code, 0, chk.err + chk.out);
+  assert.match(chk.out, /OK/);
+});
+
 test('song info goes into a mix saved in Lazy Mixtape Maker from a built folder, matched by file name', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmmp-'));
   const file = project(dir, 3, '');

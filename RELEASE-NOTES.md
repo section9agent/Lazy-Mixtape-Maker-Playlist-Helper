@@ -1,3 +1,52 @@
+## Lazy Mixtape Maker Playlist Helper 0.6.5
+
+**Pick what plays in the video behind each song, on both apps**
+
+The **✎** song info box has a new **In the video** part. For each song you can pick:
+
+- **Let Lazy Mixtape Maker choose** (the default): it picks a visual when it makes the video, as it always has.
+- **A visual from Lazy Mixtape Maker's library**: all 158 built-in ones (Shadertoy, MilkDrop and Jaguar CD) and the
+  ones you added to Lazy Mixtape Maker yourself.
+- **This song's own video**, for a music video.
+- **A video clip of mine…**: any MP4, MKV, MOV, WebM, AVI or M4V. It loops, silent, while the song plays.
+
+The box shows a preview: Shadertoy visuals run live (with a stand-in beat, or with the song itself when you press
+**▶ Play the song with it**), clips and music videos play, and the song's title card sits on top the way the mix shows
+it. Picked songs show a **✦** line in the tracklist saying what they'll get.
+
+Where the visuals come from:
+
+- **Computer**: the helper reads the visuals you added straight from Lazy Mixtape Maker's own folder
+  (`%APPDATA%\LazyMixtapeMaker`, `~/Library/Application Support/LazyMixtapeMaker` or
+  `~/.local/share/LazyMixtapeMaker`), with their pictures. It only reads that folder.
+- **Phone**: export your visuals in Lazy Mixtape Maker and open the `.lmmshaders` file with **Open session**, or open
+  a pack saved on the computer, which carries your whole list of visuals. Pictures over 4 MB that a visual uses stay
+  on the computer, so that visual's phone preview may look plain; the mix itself still gets them. The phone
+  remembers the list.
+
+Where the choices go:
+
+- **Sessions and song packs** carry the choice, your own visuals' code and pictures, and the clips themselves (in the
+  pack's `clips` folder, one copy even when two songs use the same clip).
+- **Lazy Mixtape Maker projects**: **Save to project** writes the choice the way Lazy Mixtape Maker keeps it, copies a
+  clip into the project's `clips` folder, and brings your own visual along so a computer without it still has it.
+  I checked this with Lazy Mixtape Maker's own code: it picks the visual and clip the helper set for each song.
+- **The built mixtape folder**: clips are copied into its `clips` folder and the saved session keeps the choices, but a
+  `.m3u8` playlist can't carry visuals. After you open the folder in Lazy Mixtape Maker and save the mix, use **Put song
+  info into a saved mix…** and the visuals go in with the song info.
+
+Things to know:
+
+- MilkDrop and Jaguar CD visuals can't be previewed live here. On the computer a Jaguar CD visual shows its picture
+  when the helper finds Lazy Mixtape Maker's install; otherwise the box says what it is. Lazy Mixtape Maker plays them
+  as normal.
+- The preview is a close copy of how Lazy Mixtape Maker draws a Shadertoy visual, not Lazy Mixtape Maker itself. The
+  title card is close, not exact.
+- Picking a visual for some songs in a mix that left every choice to Lazy Mixtape Maker switches it to picking per
+  song. The songs you didn't set are still chosen by Lazy Mixtape Maker, so they may come out different from before.
+- Clips the helper copied into a project are deleted again when no song uses them. Your own clips, wherever they
+  are, are never moved or deleted.
+
 ## Lazy Mixtape Maker Playlist Helper 0.6.4
 
 Neither app keeps extra copies of songs once the mixtape is saved.

@@ -154,3 +154,32 @@ test('YouTube songs downloaded for a song pack are moved into the mixtape folder
   assert.ok(!fs.existsSync(path.join(cache, 'YT One - First [aaaaaaaaaaa].mp3')));
   assert.deepStrictEqual(fs.readdirSync(res.dir).filter((f) => f.endsWith('.mp3')).sort(), ['01 - YT One - First.mp3', '02 - YT Two - Second.mp3']);
 });
+
+test('a clip picked as a song\'s visual goes into the mixtape\'s clips folder and the saved session points there', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lmmh-'));
+  const out = path.join(root, 'out');
+  fs.mkdirSync(out);
+  const clip = path.join(root, 'Rain Loop.mp4');
+  fs.writeFileSync(clip, Buffer.alloc(4000, 7));
+  const yt = fakeYt();
+  const vis = { visual: '@clip', clip: { filename: 'Rain Loop.mp4', size: 4000, path: clip } };
+  let session = S.create('Clip Mix', [
+    { source: 'youtube', videoId: 'aaaaaaaaaaa', title: 'First', artist: 'One', duration: 1, ...vis },
+    { source: 'youtube', videoId: 'bbbbbbbbbbb', title: 'Second', artist: 'Two', duration: 1, ...vis },
+    { source: 'youtube', videoId: 'ccccccccccc', title: 'Third', artist: 'Three', duration: 1, visual: 'builtin:plasma' },
+  ]);
+  const res = await exporter.build({ session, parentDir: out, ytdlp: yt, ffmpeg });
+  const inMix = path.join(res.dir, 'clips', 'Rain Loop.mp4');
+  assert.ok(fs.existsSync(inMix), 'copied into the mixtape folder');
+  assert.ok(fs.existsSync(clip), 'your clip stays where it was');
+  assert.deepStrictEqual(fs.readdirSync(path.join(res.dir, 'clips')).filter((f) => !f.startsWith('.')), ['Rain Loop.mp4'], 'one copy for two songs');
+  assert.deepStrictEqual(res.clipMoves.map((m) => m.clip.path), [inMix, inMix]);
+  const saved = S.parse(fs.readFileSync(res.sessionFile, 'utf8'));
+  assert.deepStrictEqual(saved.tracks.map((t) => t.visual), ['@clip', '@clip', 'builtin:plasma']);
+  assert.strictEqual(saved.tracks[0].clip.path, inMix);
+  // the clip taken off: the helper's copy goes on the next build
+  session = S.create(saved.name, saved.tracks.map((t) => ({ ...t, visual: t.visual === '@clip' ? '' : t.visual, clip: undefined })));
+  await exporter.build({ session, parentDir: out, ytdlp: yt, ffmpeg });
+  assert.ok(!fs.existsSync(path.join(res.dir, 'clips')));
+  fs.rmSync(root, { recursive: true, force: true });
+});

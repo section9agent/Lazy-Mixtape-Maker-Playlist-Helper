@@ -78,6 +78,7 @@
     const info = isObj(extra.song_info) ? extra.song_info : {};
     const stored = isObj(extra.covers) ? extra.covers : {};
     const covers = {};
+    const video = isObj(extra.video) ? extra.video : {};
     return {
       name: String(doc.name || ''),
       appVersion: String(doc.app_version || ''),
@@ -96,6 +97,8 @@
           duration: Math.round(num(t.src_end) - num(t.src_start)) || Math.round(num(s.duration)),
         };
         if (t.no_vocals) out.noVocals = true;
+        const v = visualOf(video, t.uid);
+        if (v) Object.assign(out, v);
         const d = info[t.song_id];
         if (isObj(d) && typeof d.cover === 'string') {
           if (d.cover === '') out.cover = '';
@@ -106,7 +109,100 @@
         }
         return out;
       }),
+      shaders: isObj(extra.shaders) ? extra.shaders : {},
     };
+  }
+
+  // The visual a song was given in LMM's Video settings (only "Per song" mode keeps one per song):
+  // a shader id, or "@clip:<full path>" for a video clip of the user's own.
+  function visualOf(video, uid) {
+    if (!isObj(video) || video.mode !== 'per_song' || !isObj(video.assignments)) return null;
+    const a = video.assignments[String(uid)];
+    if (typeof a !== 'string' || !a) return null;
+    if (a.startsWith('@clip:')) {
+      const path = a.slice(6);
+      if (!path) return null;
+      return { visual: '@clip', clip: { filename: path.split(/[\\/]/).pop(), path } };
+    }
+    if (a.startsWith('@')) return null;
+    return { visual: a };
+  }
+
+  // Put the visuals chosen in the helper into the project, the way LMM's Video settings keep them
+  // (lazy_mixtape_maker/video.py VideoSettings and the GUI's per-song picker):
+  //   extra.video.mode 'per_song', assignments[track uid] = shader id or "@clip:<full path>",
+  //   clips[track uid] = that path, and the code of any shader of the user's own in extra.shaders.
+  // entries: [{ uid, visual, clipPath? }]  visual: '' let LMM choose, '@video' the song's own video,
+  //   '@clip' a clip (clipPath is where it now is), or a shader id.
+  // shaders: { id: shader dict (+ _media / _milk_files) } for the user's own shaders that are used.
+  // clearUnset: '' takes a song's earlier choice away (when the helper shows every song's choice, as when
+  //   editing a project); otherwise '' leaves whatever the mix already had.
+  // Changes `doc`; returns how many things changed.
+  function applyVisuals(doc, entries, shaders = {}, { clearUnset = false } = {}) {
+    if (!isObj(doc.extra)) doc.extra = {};
+    const extra = doc.extra;
+    const have = new Set(doc.plan.tracks.map((t) => String(t.uid)));
+    const list = (entries || []).filter((e) => e && have.has(String(e.uid)));
+    const wanted = list.filter((e) => e.visual && (e.visual !== '@clip' || e.clipPath));
+    const video = isObj(extra.video) ? extra.video : null;
+    if (!video && !wanted.length) return 0;
+    const v = video || (extra.video = {});
+    let n = 0;
+    if (!isObj(v.assignments)) v.assignments = {};
+    if (!isObj(v.clips)) v.clips = {};
+    if (v.mode !== 'per_song') {
+      if (!wanted.length) return 0;
+      // LMM's own picker does the same when it switches to "Per song": a mix that showed one visual all the
+      // way through keeps showing it on the songs nobody chose for.
+      if (v.mode === 'single') {
+        const one = typeof v.single_shader === 'string' && v.single_shader ? v.single_shader : 'builtin:plasma';
+        for (const u of have) if (!v.assignments[u]) v.assignments[u] = one;
+      }
+      v.mode = 'per_song';
+      n++;
+    }
+    for (const e of list) {
+      const u = String(e.uid);
+      const before = v.assignments[u];
+      // LMM offers a song's last clip again in its list ("remembered"); a clip the song no longer uses is
+      // forgotten too, since the helper may delete its own copy of it.
+      const leavingClip = () => {
+        if (typeof before === 'string' && before.startsWith('@clip:') && v.clips[u] === before.slice(6)) delete v.clips[u];
+      };
+      if (e.visual === '@video') {
+        leavingClip();
+        if (u in v.assignments) { delete v.assignments[u]; n++; }
+        if (v.use_video === false) { v.use_video = true; n++; }
+      } else if (e.visual === '@clip' && e.clipPath) {
+        const val = '@clip:' + e.clipPath;
+        if (before !== val) { v.assignments[u] = val; n++; }
+        if (v.clips[u] !== e.clipPath) v.clips[u] = e.clipPath;
+      } else if (e.visual && e.visual !== '@clip') {
+        if (before !== e.visual) { leavingClip(); v.assignments[u] = e.visual; n++; }
+      } else if (clearUnset && u in v.assignments) {
+        leavingClip();
+        delete v.assignments[u];
+        n++;
+      }
+    }
+    // Tracks that left the mix take their choices with them.
+    for (const u of Object.keys(v.assignments)) if (!have.has(u)) delete v.assignments[u];
+    for (const u of Object.keys(v.clips)) if (!have.has(u)) delete v.clips[u];
+    // The code of every shader of the user's own that the mix now uses, so the mix opens with its visuals
+    // on any computer (LMM's attach_to_session / import_embedded).
+    const used = new Set(Object.values(v.assignments).filter((a) => typeof a === 'string' && !a.startsWith('@')));
+    if (typeof v.single_shader === 'string') used.add(v.single_shader);
+    const store = isObj(extra.shaders) ? extra.shaders : {};
+    const next = {};
+    for (const id of used) {
+      if (isObj(shaders[id])) next[id] = shaders[id];
+      else if (isObj(store[id])) next[id] = store[id];
+    }
+    if (Object.keys(next).length || isObj(extra.shaders)) {
+      if (JSON.stringify(next) !== JSON.stringify(store)) n++;
+      extra.shaders = next;
+    }
+    return n;
   }
 
   // Put song info chosen in the helper into the project, the way LMM's own Song info box keeps it.
@@ -237,5 +333,5 @@
     return n;
   }
 
-  return { FORMAT, VERSION, parse, serialize, summarize, applySongInfo, uids, withOrder, restoreLost };
+  return { FORMAT, VERSION, parse, serialize, summarize, applySongInfo, applyVisuals, visualOf, uids, withOrder, restoreLost };
 });
