@@ -1,6 +1,7 @@
 // Opens a song pack (.lmmpack) from the phone: reads the session inside it, unpacks the phone's songs into a
 // folder beside the pack, and turns those phone songs into ordinary local songs that point at the unpacked files.
 // A pack is a normal zip file (see shared/songpack.js); this reads any zip the phone or a zip tool made of it.
+const Problems = require('../shared/problems');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -422,10 +423,10 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
     let where = null;
     if (t.source === 'local') {
       if (t.path && fileSize(t.path)) where = t.path;
-      else missing.push(t.title || t.filename || t.path);
+      else missing.push(Problems.songText(t, 'computer'));
     } else if (t.source === 'device') {
       if (t.computerPath && path.isAbsolute(t.computerPath) && fileSize(t.computerPath)) where = t.computerPath;
-      else left.push(label);
+      else left.push(Problems.songText(t, 'computer'));
     } else if (t.source === 'lmm') {
       let f = null;
       try {
@@ -435,7 +436,7 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
       }
       if (f && fileSize(f)) {
         files.set(Pack.key(t), await fs.openAsBlob(f));
-      } else left.push(label);
+      } else left.push(Problems.songText(t, 'computer'));
       tracks.push(t);
       continue;
     } else if (t.source === 'youtube') {
@@ -456,7 +457,7 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
         }
       }
       if (where) onEvent({ type: 'track', index: i, label, state: 'kept' });
-      else if (giveUp) failed.push({ title: label, error: giveUp });
+      else if (giveUp) failed.push({ title: label, error: giveUp, url: t.url || '' });
       else {
         onEvent({ type: 'track', index: i, label, state: 'working' });
         try {
@@ -477,12 +478,13 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
           onEvent({ type: 'track', index: i, label, state: 'downloaded' });
         } catch (e) {
           if (stopped()) throw new Error('Stopped');
-          failed.push({ title: label, error: e.message });
-          onEvent({ type: 'track', index: i, label, state: 'failed', error: e.message });
+          const why = Problems.plain(e, 'computer');
+          failed.push({ title: label, error: why, url: t.url || '' });
+          onEvent({ type: 'track', index: i, label, state: 'failed', error: why, line: Problems.songLine(t, 'download', e, 'computer') });
           // The same failure five times in a row with nothing downloaded: YouTube or yt-dlp isn't working right now,
           // so the rest aren't tried one by one.
           fails++;
-          if (fails >= 5 && !downloaded && failed.slice(-5).every((f) => f.error === e.message)) giveUp = e.message;
+          if (fails >= 5 && !downloaded && failed.slice(-5).every((f) => f.error === why)) giveUp = why;
         }
       }
     }
@@ -513,7 +515,7 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
     if (!where) {
       // a YouTube video not downloaded yet travels as its link (the phone plays it in YouTube's player)
       if (c.youtube) tracks[i] = { ...t, clip: { filename: c.filename, size: 0, ...yt } };
-      else clipsMissing.push(`${Names.displayName(t)} (clip ${c.filename})`);
+      else clipsMissing.push(Problems.clipText(t));
       continue;
     }
     const clip = { filename: path.basename(where), size: fileSize(where), computerPath: where, ...yt };

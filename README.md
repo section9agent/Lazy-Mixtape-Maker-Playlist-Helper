@@ -199,6 +199,20 @@ copied again; the rest are unpacked into the mixtape's own folder, as above.
 What can't travel: a YouTube song YouTube won't give the computer stays a link (the phone plays it from YouTube when
 it's online), and a phone song that was never packed and isn't on the computer stays listed without a file.
 
+## Progress and problems
+
+On the phone, anything that takes a while (adding songs, opening a pack, saving a pack, reading a YouTube or Spotify
+link) opens a progress window. It shows how far along the whole job is, which step it's on ("Step 2 of 5: Packing
+the songs") and what it's doing right now, like which song is being copied. While the phone copies songs into the
+app you can press **Keep working** and the copying carries on in the background.
+
+When something goes wrong, both apps say which song or file it was and where it comes from: a local file on the
+phone, a local file on the computer, a YouTube link (with the link), or a Spotify song matched to a YouTube link. They
+say what went wrong in plain words and what to do about it. Before saving a pack the phone checks that it can still
+read every song file. If the phone won't let it read one (the file was moved, renamed, edited or deleted after you
+added it, or it lives in a cloud app like Drive that took access back), the pack is saved without that song and the
+app names it, so you can add it again.
+
 ## Duplicates
 
 **Check for duplicates** (above the tracklist) lists songs that are in the list more than once and why: the same file,

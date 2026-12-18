@@ -12,6 +12,9 @@
   const Sp = window.HelperSpotify;
   const SI = window.HelperSongInfo;
   const V = window.HelperVisuals;
+  const Pr = window.HelperProblems;
+  // A progress reporter that does nothing, for callers that don't show one.
+  const NO_PROGRESS = { step() {}, set() {}, done() {} };
   // The song files picked (or opened in a pack) in this run of the app. Each also gets a kept copy; see
   // "songs kept on the phone" below.
   const picked = new Map();
@@ -61,8 +64,9 @@
 
   // A pasted link: a Spotify playlist / album / song (each song found on YouTube Music), a YouTube playlist or
   // album, or one YouTube song. The same links the desktop app takes.
-  async function resolveLink(url, say) {
+  async function resolveLink(url, say, progress) {
     const log = say || (() => {});
+    const prog = progress || NO_PROGRESS;
     if (Sp.parseUrl(url)) {
       log('Reading the Spotify list…');
       let shown = 0;
@@ -70,6 +74,8 @@
         getText,
         search: async (q) => (await searchSongs(q)).slice(0, 8),
         onProgress: (done, total) => {
+          prog.step(1);
+          prog.set(done, total, `${done} of ${total} songs`);
           if (done === total || done - shown >= 10) {
             shown = done;
             log(`Finding the Spotify songs on YouTube Music: ${done} of ${total}`);
@@ -86,7 +92,10 @@
     if (list && !(list.unsupported && id)) {
       log('Reading the playlist…');
       const res = await Y.browseAll(url, (u, body) => http('POST', u, body), {
-        onProgress: (n) => log(`Reading the playlist… ${n} songs so far`),
+        onProgress: (n) => {
+          prog.set(0, 0, `${n} songs so far`);
+          log(`Reading the playlist… ${n} songs so far`);
+        },
       });
       return res.tracks;
     }
@@ -101,16 +110,19 @@
   async function preview(track) {
     const t = track || {};
     const mine = t.source === 'device' || t.source === 'lmm';
+    // A private copy first: the file the phone picked can stop being readable (moved, edited, a cloud app).
+    const copy = mine && keptIndex()[Pack.key(t)];
+    if (copy && copy.path && copy.uri && Cap && Cap.convertFileSrc) return { url: Cap.convertFileSrc(copy.uri), video: N.isVideo(t.filename || '') };
     const f = mine && picked.get(Pack.key(t));
     if (f) return { url: URL.createObjectURL(f), video: N.isVideo(t.filename || f.name || '') };
-    const kept = mine && await keptPlayable(Pack.key(t));
+    const kept = mine && await keptPlayable(Pack.key(t)).catch((e) => { throw new Error(`"${Pr.songName(t)}" (${Pr.where(t, 'phone')}): ${e.message}`); });
     if (kept) return { url: kept, video: N.isVideo(t.filename || '') };
     const vid = t.source === 'youtube' ? t.videoId : t.ytUrl && Y.videoIdFromUrl(t.ytUrl);
     if (/^[\w-]{11}$/.test(vid || '')) {
       return { embed: `https://www.youtube-nocookie.com/embed/${vid}?autoplay=1&playsinline=1&rel=0` };
     }
     if (t.source === 'device') {
-      throw new Error("This phone doesn't have a copy of this song any more. Add it again from the phone, or open its song pack again, to hear it.");
+      throw new Error(`This phone doesn't have "${Pr.songName(t)}" (a local file on the phone: ${t.filename || 'no file name'}) any more. Add it again from the phone, or open its song pack again, to hear it.`);
     }
     if (t.source === 'lmm') throw new Error('This song is in the mix on the computer. Open the song pack from the desktop again to hear it here.');
     throw new Error('This song is on the computer, so the phone can\'t play it.');
@@ -142,6 +154,31 @@
       setTimeout(() => done(0), 4000);
       a.src = url;
     });
+  }
+
+  // Songs picked from the phone, read one by one so the progress can show which one.
+  async function pickFiles(progress) {
+    const files = await pick('audio/*,video/*', true);
+    if (!files.length) return [];
+    const prog = progress || NO_PROGRESS;
+    prog.step(0);
+    const out = [];
+    const bad = [];
+    for (let i = 0; i < files.length; i++) {
+      prog.set(i, files.length, files[i].name);
+      try {
+        out.push(await deviceTrack(files[i]));
+      } catch (e) {
+        bad.push(`${files[i].name}: ${Pr.plain(e, 'phone')}`);
+      }
+    }
+    prog.set(files.length, files.length, '');
+    if (bad.length) note(`Couldn't add ${bad.length} file${bad.length === 1 ? '' : 's'} from the phone (local files): ${bad.slice(0, 5).join('; ')}${bad.length > 5 ? '; …' : ''}.`, 'err');
+    if (keepQueue.length || keeping) {
+      prog.step(1);
+      await waitForCopies(prog);
+    }
+    return out;
   }
 
   // A phone song is saved by artist, title, file name, size and length: enough for the desktop to find its twin.
@@ -216,6 +253,9 @@
   let keepDone = 0;
   let keepSkipped = false;
   let keepClips = false;   // a video clip is among the files being kept
+  let keepPaused = false;  // Save pack reads the same files: copies wait until it's done
+  let keepWatch = null;    // the popup following the copies, if any
+  let keepNow = '';        // the file being copied right now
 
   function keptIndex() {
     try {
@@ -276,6 +316,10 @@
     keeping = true;
     let lastNote = 0;
     while (keepQueue.length) {
+      while (keepPaused) await new Promise((r) => setTimeout(r, 300));
+      if (!keepQueue.length) break;
+      keepNow = keepQueue[0].name;
+      if (keepWatch) keepWatch(keepDone, keepTotal, keepNow);
       const { key, file, name } = keepQueue.shift();
       const path = keptName(key, name);
       try {
@@ -290,10 +334,9 @@
         }
       } catch (e) {
         await delCopy(path);
-        if (!keepSkipped) {
-          note(`Couldn't keep a copy of "${name || 'a song'}" on this phone (${e.message || e}), so it plays only until the app is closed. Is the phone short of space?`, 'err');
-          keepSkipped = true;
-        }
+        const kind = String(key).startsWith('clip') ? 'video clip' : 'song';
+        note(`Couldn't keep a copy of the ${kind} "${name || 'with no name'}" (a local file on the phone): ${String(Pr.plain(e, 'phone')).replace(/\.$/, '')}. It plays only until the app is closed, and may be left out of the pack. ${/space/.test(Pr.plain(e, 'phone')) ? 'Free some space, then add it again.' : 'Add it again from the phone, or take it off the list.'}`, 'err');
+        keepSkipped = true;
       }
       keepDone++;
       if (keepTotal > 3 && (Date.now() - lastNote > 4000 || !keepQueue.length)) {
@@ -303,11 +346,33 @@
           : `Kept ${keepDone} file${keepDone === 1 ? '' : 's'} on this phone until you save a pack, so the songs${keepClips ? ' and clips' : ''} play even after the app is closed.`, keepQueue.length ? '' : 'good');
       }
     }
+    keepNow = '';
+    if (keepWatch) keepWatch(keepDone, keepTotal, '');
     keepTotal = 0;
     keepDone = 0;
     keepSkipped = false;
     keepClips = false;
     keeping = false;
+  }
+
+  // Waits for the copies being made, showing them in the popup. Closing the popup ("Keep working") lets them go
+  // on in the background.
+  function waitForCopies(prog) {
+    return new Promise((resolve) => {
+      if (!keeping && !keepQueue.length) return resolve();
+      keepWatch = (done, total, name) => {
+        prog.set(done, total, name ? `Copying song ${Math.min(done + 1, total)} of ${total}: ${name}` : '');
+        if (!name && done >= total) {
+          keepWatch = null;
+          resolve();
+        }
+      };
+      if (keepNow) keepWatch(keepDone, keepTotal, keepNow);
+      prog.onHide = () => {
+        keepWatch = null;
+        resolve();
+      };
+    });
   }
 
   // Remembers a song file for this run and keeps a copy for later runs.
@@ -346,12 +411,15 @@
   }
 
   // Every song file the phone has: picked this run, or kept (read only when the pack is built).
+  // A kept copy (or the saved pack) comes first: it was readable when it was made, while the file the phone
+  // picked can stop being readable later (moved, edited, or in a cloud app that took back access). The picked
+  // file is used when no copy is ready yet.
   function allFiles(tracks) {
-    const out = new Map(picked);
+    const out = new Map();
     for (const k of usedKeys(tracks)) {
-      if (out.has(k)) continue;
       const src = keptSource(k);
       if (src) out.set(k, src);
+      else if (picked.has(k)) out.set(k, picked.get(k));
     }
     return out;
   }
@@ -487,6 +555,7 @@
       return { uri, kept: `Documents/${rel}`, rel };
     } catch (e) {
       await P.Filesystem.deleteFile({ path: `${KEEP_DIR}/${name}.saving`, directory: 'DOCUMENTS' }).catch(() => {});
+      if (e && e.plain) throw e;   // a song file couldn't be read: say which, rather than try elsewhere
       await clearOldCachePacks();
       const uri = await writeBig('CACHE', name, blob, progress);
       return { uri, kept: '' };
@@ -495,19 +564,49 @@
 
   // "Save pack": the playlist and the phone's own song files, packed into one file, saved on the phone,
   // then handed to Android's share menu.
-  async function sendToDesktop(session, say) {
+  async function sendToDesktop(session, say, progress) {
+    keepPaused = true;
+    try {
+      return await savePackNow(session, say, progress);
+    } finally {
+      keepPaused = false;
+    }
+  }
+
+  async function savePackNow(session, say, progress) {
     const log = say || (() => {});
+    const prog = progress || NO_PROGRESS;
     const name = N.safeName(session.name || 'mixtape', 60) + Pack.EXT;
     const devices = session.tracks.filter((t) => t.source === 'device');
     let last = -1;
     const lib = await visualStore();
-    const res = await Pack.pack(session, allFiles(session.tracks), S, (done, total) => {
-      const pct = Math.floor((done / Math.max(total, 1)) * 100);
-      if (pct >= last + 25) {
-        last = pct;
-        log(`Checking the song files… ${pct}%`);
-      }
-    }, { visuals: lib.shaders.length ? V.makeBackup(lib.shaders, lib.media) : '' });
+    const mb = (n) => (n / 1048576).toFixed(n < 1048576 * 10 ? 1 : 0);
+    let res;
+    try {
+      res = await Pack.pack(session, allFiles(session.tracks), S, (done, total) => {
+        prog.step(1);
+        prog.set(done, total, `${mb(done)} of ${mb(total)} MB`);
+        const pct = Math.floor((done / Math.max(total, 1)) * 100);
+        if (pct >= last + 25) {
+          last = pct;
+          log(`Packing the song files… ${pct}%`);
+        }
+      }, {
+        visuals: lib.shaders.length ? V.makeBackup(lib.shaders, lib.media) : '',
+        labelReads: true,
+        onCheck: (done, total, t) => {
+          prog.step(0);
+          prog.set(done, total, t ? Pr.songName(t) : '');
+        },
+      });
+    } catch (e) {
+      throw e && e.plain ? e : Pr.fileError(name, 'make the pack', e, 'phone');
+    }
+    for (const u of res.unreadable || []) {
+      log(u.clip
+        ? `Left out of the pack: ${Pr.clipText(u.track)}. ${Pr.plain(u.error, 'phone').replace(/\.?$/, '.')} Pick the clip again in the song's ✎ box.`
+        : `Left out of the pack: ${Pr.songText(u.track, 'phone')}. ${String(Pr.plain(u.error, 'phone')).replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, '.')} Add the song again from the phone and save the pack again.`, 'err');
+    }
     if (devices.length) log(`Packing ${res.packed} song file${res.packed === 1 ? '' : 's'} from this phone (${Pack.sizeText(res.blob.size)}).`);
     if (res.clips) log(`Packing ${res.clips} video clip${res.clips === 1 ? '' : 's'} picked for songs.`);
     const lostClips = res.missing.filter((t) => t.missingClip);
@@ -519,13 +618,15 @@
     if (!(P.Filesystem && P.Share)) {
       // Plain browser preview: download the file.
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(res.blob);
+      a.href = URL.createObjectURL(res.blob.lazy ? new Blob([await res.blob.read(0, res.blob.size)]) : res.blob);
       a.download = name;
       a.click();
       return name;
     }
     last = -1;
+    prog.step(2);
     const { uri, kept, rel } = await keepPack(name, res.blob, (done, total) => {
+      prog.set(done, total, `${mb(done)} of ${mb(total)} MB`);
       const pct = Math.floor((done / Math.max(total, 1)) * 100);
       if (res.blob.size > 8e6 && pct >= last + 20) {
         last = pct;
@@ -533,12 +634,15 @@
       }
     });
     log(kept ? `Saved on this phone in ${kept}.` : "This phone didn't allow saving to Documents, so the pack is only shared.", kept ? 'good' : 'err');
+    prog.step(3);
     if (rel) {
       // The pack is the one place the songs need to be now: play them from it, and delete the app's own copies.
       const freed = await adoptPack(rel, res.blob.size, res.places);
       const pruned = await pruneKept(session.tracks);
       if (freed + pruned) log(`Cleared ${freed + pruned} song cop${freed + pruned === 1 ? 'y' : 'ies'} the app was keeping while you worked. The songs now play from the pack you saved.`);
     }
+    prog.step(4);
+    prog.done();
     try {
       await P.Share.share({ title: session.name, text: 'Lazy Mixtape Maker playlist helper song pack', files: [uri], dialogTitle: 'Send the songs and playlist to your computer' });
     } catch (e) {
@@ -548,11 +652,22 @@
   }
 
   // Opens anything the phone was given: a song pack, a session, or a Lazy Mixtape Maker project.
-  async function openAnything() {
+  async function openAnything(progress) {
     const [f] = await pick('*/*', false);
     if (!f) return null;
+    try {
+      return await openPicked(f, progress || NO_PROGRESS);
+    } catch (e) {
+      throw e && e.plain ? e : Pr.fileError(f.name, 'open', e, 'phone', /could not be read|NotReadable/i.test(`${e && e.name} ${e && e.message}`) ? 'Pick it again from where it is now.' : '');
+    }
+  }
+
+  async function openPicked(f, prog) {
     if (await Pack.isZip(f)) {
+      prog.step(0);
+      prog.set(0, 1, f.name);
       const { text, songs, places, visuals } = await Pack.unpackLazy(f);
+      prog.set(1, 1, f.name);
       const session = S.parse(text);
       // the pack's list of visuals (the computer's Lazy Mixtape Maker library) joins the phone's
       if (visuals) await addVisuals(visuals).catch(() => 0);
@@ -588,6 +703,10 @@
         }
         setKeptIndex(idx);
         for (const p of drop) await delCopy(p);
+      }
+      if (keepQueue.length || keeping) {
+        prog.step(1);
+        await waitForCopies(prog);
       }
       return { type: 'session', session };
     }
@@ -728,7 +847,7 @@
     pickClip,
     clipUrl,
     // Songs and music videos (Lazy Mixtape Maker reads MP4, MKV, MOV, WEBM, AVI and M4V too).
-    pickFiles: async () => Promise.all((await pick('audio/*,video/*', true)).map(deviceTrack)),
+    pickFiles,
     pickFolder: unsupported,
     pickOneFile: unsupported,
     matchDevice: unsupported,

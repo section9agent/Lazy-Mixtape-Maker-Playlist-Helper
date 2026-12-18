@@ -343,3 +343,16 @@ body.drag-on { overscroll-behavior: none; }
 .vis-stage.has-msg-full .vis-card { display: none; }
 #visPlay.on { border-color: var(--pink); color: var(--pink); }
 .track .sub .vis { color: var(--purple); }
+
+/* The phone's progress popup: the whole job's progress, the step it's on, and the song or file it's busy with. */
+.prog-dlg { width: min(420px, 92vw); }
+.prog-overall { display: flex; align-items: center; gap: 10px; }
+.prog-overall span { font-family: var(--mono); color: var(--blue-hot); min-width: 3.5em; text-align: right; }
+.prog-bar { flex: 1; height: 14px; border-radius: 7px; background: rgba(41, 198, 255, 0.12); border: 1px solid var(--panel-edge); overflow: hidden; }
+.prog-bar.small { height: 6px; border-radius: 3px; }
+.prog-bar > div { height: 100%; width: 0; background: linear-gradient(90deg, var(--blue-deep), var(--blue), var(--pink)); box-shadow: 0 0 10px rgba(41, 198, 255, 0.7); transition: width 0.25s ease-out; }
+.prog-bar.small > div { background: var(--blue); }
+.prog-bar.busy > div { width: 35% !important; animation: progSlide 1.2s ease-in-out infinite alternate; }
+@keyframes progSlide { from { margin-left: 0; } to { margin-left: 65%; } }
+.prog-step { margin: 0; color: var(--text); font-weight: 600; }
+.prog-detail { margin: 0; color: var(--muted); font-size: 13px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 1.2em; }

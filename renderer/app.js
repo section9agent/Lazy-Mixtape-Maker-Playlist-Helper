@@ -5,6 +5,7 @@
   const H = window.helper;
   const N = window.HelperNames;
   const S = window.HelperSession;
+  const Pr = window.HelperProblems;
   const $ = (id) => document.getElementById(id);
   const isDesktop = H.platform === 'desktop';
   const DONATE_URL = 'https://www.paypal.com/donate/?business=section9agent%40hotmail.com&no_recurring=0&item_name=Lazy+Mixtape+Maker&currency_code=USD';
@@ -38,17 +39,103 @@
     $('log').scrollTop = $('log').scrollHeight;
   }
 
-  async function guard(fn, busyBtn) {
+  // doing: what the button does, for a problem the app didn't word itself ("save the pack").
+  async function guard(fn, busyBtn, doing) {
     if (busyBtn) busyBtn.disabled = true;
     try {
       return await fn();
     } catch (e) {
-      log(e.message || String(e), 'err');
+      popup.close();
+      log(Pr.forLog(e, doing, isDesktop ? 'computer' : 'phone'), 'err');
       return undefined;
     } finally {
       if (busyBtn) busyBtn.disabled = false;
     }
   }
+
+  // ---------- the phone's progress popup ----------
+  // Shows the whole job's progress, the step it's on and the song or file it's busy with. A job that ends within
+  // a moment never shows it. Only the phone uses it; the computer shows progress in its log and song list.
+  const popup = (() => {
+    let steps = [];
+    let at = 0;
+    let frac = 0;
+    let timer = null;
+    let job = null;
+    const dlg = () => $('progDlg');
+    function draw() {
+      if (!job) return;
+      const n = Math.max(steps.length, 1);
+      const pct = Math.min(100, Math.floor(((at + Math.min(frac, 1)) / n) * 100));
+      $('progBar').style.width = `${pct}%`;
+      $('progPct').textContent = `${pct}%`;
+      $('progStep').textContent = steps.length > 1 ? `Step ${at + 1} of ${steps.length}: ${steps[at] || ''}` : steps[0] || '';
+    }
+    function show() {
+      timer = null;
+      if (job && dlg() && !dlg().open) dlg().showModal();
+    }
+    return {
+      // Starts a job. hideable: a "Keep working" button lets the rest go on in the background.
+      start(title, stepNames, { hideable = false } = {}) {
+        if (isDesktop) return { step() {}, set() {}, done() {} };
+        job = {};
+        steps = stepNames;
+        at = 0;
+        frac = 0;
+        $('progTitle').textContent = title;
+        $('progDetail').textContent = '';
+        $('progStepBar').style.width = '0%';
+        $('progStepBar').parentElement.classList.remove('busy');
+        $('progHide').classList.toggle('hidden', !hideable);
+        draw();
+        clearTimeout(timer);
+        timer = setTimeout(show, 350);
+        const me = job;
+        const handle = {
+          step(i) {
+            if (job !== me || i === at && frac) return;
+            if (i !== at) {
+              at = Math.max(0, Math.min(i, steps.length - 1));
+              frac = 0;
+              $('progStepBar').style.width = '0%';
+              $('progDetail').textContent = '';
+            }
+            draw();
+          },
+          // done of total in this step (total 0: no count yet), and the song or file being worked on
+          set(done, total, detail) {
+            if (job !== me) return;
+            const bar = $('progStepBar');
+            bar.parentElement.classList.toggle('busy', !total);
+            frac = total ? done / total : 0;
+            bar.style.width = `${Math.floor(frac * 100)}%`;
+            if (detail != null) $('progDetail').textContent = detail;
+            draw();
+          },
+          done() {
+            if (job !== me) return;
+            at = steps.length - 1;
+            frac = 1;
+            draw();
+          },
+        };
+        $('progHide').onclick = () => {
+          if (handle.onHide) handle.onHide();
+          popup.close();
+        };
+        return handle;
+      },
+      close() {
+        job = null;
+        clearTimeout(timer);
+        timer = null;
+        if (dlg() && dlg().open) dlg().close();
+      },
+    };
+  })();
+  // Escape (or the phone's back gesture) can't close it while a job runs.
+  if ($('progDlg')) $('progDlg').addEventListener('cancel', (e) => e.preventDefault());
 
   function session() {
     return { name: state.name || 'Untitled mixtape', created: state.created, tracks: state.tracks, settings: {}, project: state.project, covers: state.covers,
@@ -256,7 +343,7 @@
     $('btnOpenProject').addEventListener('click', (e) => guard(async () => {
       await H.openProjectInLmm(state.project.file);
       log('Opening the project in Lazy Mixtape Maker.', 'good');
-    }, e.currentTarget));
+    }, e.currentTarget, 'open the project'));
   }
 
   // ---------- adding songs ----------
@@ -337,21 +424,35 @@
     const btn = e.submitter || $('linkForm').querySelector('button');
     guard(async () => {
       log('Reading the link…');
-      const r = await H.resolve(url, (m, k) => log(m, k));
+      const prog = popup.start('Reading the link', ['Reading the list', 'Finding the songs on YouTube Music']);
+      let r;
+      try {
+        r = await H.resolve(url, (m, k) => log(m, k), ...(isDesktop ? [] : [prog]));
+      } finally {
+        popup.close();
+      }
       const list = Array.isArray(r) ? r : (r && r.tracks) || [];
       ((r && r.notes) || []).forEach((n) => log(n));
       if (!list.length) throw new Error('No songs found at that link');
       addTracks(list);
       $('linkBox').value = '';
-    }, btn);
+    }, btn, `read the link ${url}`);
   });
 
   // ---------- my files ----------
-  $('btnAddFiles').addEventListener('click', (e) => guard(async () => addTracks(await H.pickFiles()), e.currentTarget));
+  $('btnAddFiles').addEventListener('click', (e) => guard(async () => {
+    if (isDesktop) return addTracks(await H.pickFiles());
+    const prog = popup.start('Adding songs from this phone', ['Reading the songs', 'Copying them into the app, so they keep playing after you switch apps'], { hideable: true });
+    try {
+      addTracks(await H.pickFiles(prog));
+    } finally {
+      popup.close();
+    }
+  }, e.currentTarget, 'add the songs'));
   $('btnAddFolder').addEventListener('click', (e) => guard(async () => {
     log('Reading the folder…');
     addTracks(await H.pickFolder());
-  }, e.currentTarget));
+  }, e.currentTarget, 'add the folder'));
 
   const dz = $('dropZone');
   ['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add('over'); }));
@@ -1139,7 +1240,7 @@
     $('visPlay').classList.add('on');
     $('visPlay').textContent = '■ Stop the song';
     $('visNote').textContent = vis.choice && !vis.choice.startsWith('@') && ((vis.view && vis.view.running) || (vis.milk && vis.milk.running)) ? 'Moving to the song.' : '';
-  }, e.currentTarget));
+  }, e.currentTarget, 'play the song with its visual'));
   for (const id of ['infoTitle', 'infoArtist']) $(id).addEventListener('input', () => state.tracks[info.index] && showCard(state.tracks[info.index]));
 
   function closeVisual() {
@@ -1155,7 +1256,7 @@
     if (!r.changes) log(`"${name}" already has this song info and these visuals.`, 'good');
     else log(`Put the song info and visuals into "${name}" (${r.matched} song${r.matched === 1 ? '' : 's'} matched). The old version is in ${r.backup.split(/[\\/]/).pop()}. Open it again in Lazy Mixtape Maker to see it.`, 'good');
     if (r.missing.length) log(`Not in that mix, so left out: ${r.missing.join(', ')}.`, 'err');
-  }, e.currentTarget));
+  }, e.currentTarget, 'put the song info into the saved mix'));
 
   // Moving songs on a phone: touch the handle and drag, or touch and hold anywhere on a song (not its buttons).
   // The song follows the finger through the list, and the page scrolls when the finger is near the top or bottom
@@ -1495,9 +1596,18 @@
   });
   $('btnSave').addEventListener('click', (e) => guard(async () => {
     if (!state.tracks.length) throw new Error('Add some songs first');
-    const where = await H.saveSession(session(), (m, kind) => log(m, kind));
+    let where;
+    if (isDesktop) where = await H.saveSession(session(), (m, kind) => log(m, kind));
+    else {
+      const prog = popup.start('Saving the pack', ['Checking every song file can be read', 'Packing the songs', 'Saving the pack on this phone', "Clearing the app's song copies", 'Opening the share menu']);
+      try {
+        where = await H.saveSession(session(), (m, kind) => log(m, kind), prog);
+      } finally {
+        popup.close();
+      }
+    }
     if (where) log(`Session saved: ${where}`, 'good');
-  }, e.currentTarget));
+  }, e.currentTarget, isDesktop ? 'save the session' : 'save the pack'));
   $('btnSavePack').addEventListener('click', (e) => guard(async () => {
     if (!state.tracks.length) throw new Error('Add some songs first');
     if (state.building) throw new Error('Wait for the mixtape folder to finish building first');
@@ -1518,14 +1628,23 @@
     if (r.cleared) log(`Cleared ${r.cleared} downloaded song${r.cleared === 1 ? '' : 's'} the helper was keeping, since the pack has ${r.cleared === 1 ? 'it' : 'them'} now. Building the mixtape folder takes ${r.cleared === 1 ? 'it' : 'them'} out of the pack instead of downloading again, as long as the pack stays where you saved it.`);
     if (r.failed.length) {
       const why = [...new Set(r.failed.map((f) => f.error))];
-      log(`${r.failed.length} YouTube song${r.failed.length === 1 ? " couldn't be downloaded, so it's" : "s couldn't be downloaded, so they're"} in the pack as ${r.failed.length === 1 ? 'a link' : 'links'} (the phone plays ${r.failed.length === 1 ? 'it' : 'them'} from YouTube when it's online): ${list(r.failed.map((f) => f.title))}. ${why.length === 1 ? `Reason: ${why[0].replace(/\.?\s*$/, '.')}` : ''} Save the pack again to retry.`, 'err');
+      log(`${r.failed.length} YouTube song${r.failed.length === 1 ? " couldn't be downloaded, so it's" : "s couldn't be downloaded, so they're"} in the pack as ${r.failed.length === 1 ? 'a link' : 'links'} (the phone plays ${r.failed.length === 1 ? 'it' : 'them'} from YouTube when it's online): ${list(r.failed.map((f) => `"${f.title}" (a YouTube link${f.url ? `: ${f.url}` : ''})${why.length > 1 ? `: ${f.error}` : ''}`))}. ${why.length === 1 ? `Reason: ${why[0].replace(/\.?\s*$/, '.')}` : ''} Save the pack again to retry.`, 'err');
     }
-    if (r.missing.length) log(`Not found on this computer, so not in the pack: ${list(r.missing)}.`, 'err');
+    if (r.missing.length) log(`Not found on this computer, so not in the pack: ${list(r.missing)}. If the file moved, remove the song and add it again from its new place.`, 'err');
     if (r.left.length) log(`No file on this computer to send for: ${list(r.left)}. They're still listed, but the phone can't play them.`, 'err');
-  }, e.currentTarget));
+  }, e.currentTarget, 'save the pack'));
   $('btnOpen').addEventListener('click', (e) => guard(async () => {
     // One button opens all three: a session, a song pack from the phone, or a project made in Lazy Mixtape Maker.
-    const r = await H.openSession();
+    let r;
+    if (isDesktop) r = await H.openSession();
+    else {
+      const prog = popup.start('Opening', ['Reading the file', 'Copying the songs into the app, so they keep playing after you switch apps'], { hideable: true });
+      try {
+        r = await H.openSession(prog);
+      } finally {
+        popup.close();
+      }
+    }
     if (!r) return;
     if (r.type === 'visuals') {
       vis.loaded = false;
@@ -1545,7 +1664,7 @@
     await setSession(s);
     saveDraft();
     if (s.tracks.some((t) => t.source === 'device') && isDesktop) log('This session has songs from the phone that weren\'t packed with it. Press "Find phone songs" to find them on this computer.');
-  }, e.currentTarget));
+  }, e.currentTarget, 'open the file'));
 
   // ---------- phone songs ----------
   $('btnMatch').addEventListener('click', (e) => guard(async () => {
@@ -1564,7 +1683,7 @@
     renderTracks();
     saveDraft();
     log(`Found ${found} of ${found + res.missing.length} phone songs.${res.missing.length ? ' Click "not found" on a song to pick its file yourself, or remove it.' : ''}`, res.missing.length ? '' : 'good');
-  }, e.currentTarget));
+  }, e.currentTarget, 'match the phone songs'));
 
   // ---------- build ----------
   function setBuilding(on) {
@@ -1586,7 +1705,7 @@
         const map = { tagged: ['ok', 'info added'], working: ['busy', '…'], kept: ['ok', 'ready'], downloaded: ['ok', 'downloaded'], copied: ['ok', 'copied'], moved: ['ok', 'moved in'], converted: ['ok', 'converted'], analysing: ['busy', 'analysing'], added: ['ok', 'added'], failed: ['bad', 'failed'] };
         const [cls, text] = map[ev.state] || ['', ev.state];
         state.status[t.id] = { cls, text };
-        if (ev.state === 'failed') log(`${ev.label}: ${ev.error}`, 'err');
+        if (ev.state === 'failed') log(ev.line || Pr.songLine(t, 'get', ev.error, 'computer'), 'err');
       }
       const row = $('tracklist').children[ev.index];
       const stEl = row && row.querySelector('.state');
@@ -1625,7 +1744,7 @@
       $('btnApplyInfo').classList.toggle('hidden', !state.tracks.some((t) => S.hasInfo(t) || t.visual));
       $('btnShowFolder').classList.remove('hidden');
       $('btnOpenLmm').classList.remove('hidden');
-      if (res.failed.length) log(`Done with problems: ${res.done} songs ready, ${res.failed.length} failed. Press Build again to retry the failed ones.`, 'err');
+      if (res.failed.length) log(`Done with problems: ${res.done} song${res.done === 1 ? '' : 's'} ready, ${res.failed.length} failed. Press Build again to retry the failed ones.`, 'err');
       else log(`Done: ${res.done} songs and the playlist are in ${res.dir}`, 'good');
       if ((res.moved || []).length) log(`${res.moved.length} song${res.moved.length === 1 ? '' : 's'} from the song pack moved into the mixtape folder (moved, not copied, so there's only one copy).`);
       if (res.deleted) log(`Deleted ${res.deleted} leftover file${res.deleted === 1 ? '' : 's'}: songs taken off the list, or spare copies. Nothing you can't get back: YouTube songs download again, and your own songs are still where they always were.`);
@@ -1639,7 +1758,7 @@
     if (!state.lastBuild) return;
     await H.openInLmm(state.lastBuild.playlistFile);
     log('Opening Lazy Mixtape Maker with the playlist. It keeps the playlist\'s order.', 'good');
-  }, e.currentTarget));
+  }, e.currentTarget, 'open Lazy Mixtape Maker'));
 
   // ---------- settings ----------
   function showOutDir() {
@@ -1728,7 +1847,7 @@
     const v = await H.updateYtdlp();
     $('toolStatus').textContent = `yt-dlp ${v}`;
     log(`YouTube downloader updated to ${v}.`, 'good');
-  }, e.currentTarget));
+  }, e.currentTarget, 'update yt-dlp'));
 
   // ---------- about + updates ----------
   $('btnAbout').addEventListener('click', async () => {

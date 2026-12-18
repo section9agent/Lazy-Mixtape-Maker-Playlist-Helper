@@ -213,7 +213,8 @@ test('the desktop saves a pack the phone can open, and opening it on the desktop
   const file = path.join(dir, 'Desk Mix.lmmpack');
   const res = await songPack.save(file, session);
   assert.strictEqual(res.packed, 2);
-  assert.deepStrictEqual(res.missing, ['Gone']);
+  assert.strictEqual(res.missing.length, 1);
+  assert.match(res.missing[0], /^"Nobody - Gone" \(a local file on the computer: .*gone\.mp3\)$/);
   assert.deepStrictEqual(songPack.readEntries(file).map((e) => e.name),
     ['session.lmmhelper', `covers/${KEY}.jpg`, 'songs/01 - Neon Harbor - Chrome Sunset.mp3', 'songs/03 - Test Signal - Gridline Drive.mp4']);
 
@@ -299,7 +300,7 @@ test('the desktop packs every song it has a file for, YouTube songs and project 
   assert.strictEqual(res.packed, 4);
   assert.strictEqual(res.downloaded, 1);
   assert.deepStrictEqual(ytdlp.calls, ['https://music.youtube.com/watch?v=bbbbbbbbbbb', 'https://music.youtube.com/watch?v=ccccccccccc']);
-  assert.deepStrictEqual(res.failed, [{ title: 'YT Artist - Blocked Song', error: 'Video unavailable' }]);
+  assert.deepStrictEqual(res.failed, [{ title: 'YT Artist - Blocked Song', error: "YouTube says the video isn't available (Video unavailable)", url: 'https://music.youtube.com/watch?v=ccccccccccc' }]);
   assert.deepStrictEqual(res.left, []);
   // the download is in the pack now, so the download itself is cleared (and its folder, now empty)
   const fresh = path.join(out, 'YouTube downloads (playlist helper)', 'YT Artist - Fresh Song [bbbbbbbbbbb].mp3');

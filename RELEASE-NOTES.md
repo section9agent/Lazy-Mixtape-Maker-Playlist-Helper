@@ -1,3 +1,22 @@
+## Lazy Mixtape Maker Playlist Helper 0.6.7
+
+**Clearer problems, and a progress window on the phone**
+
+- **The "file could not be read" error on the phone is fixed at the source.** Saving a pack used the file you picked
+  on the phone before the app's own copy of it. Android can stop letting an app read a picked file (when it's moved,
+  renamed, edited or deleted, or lives in a cloud app), and then the whole save stopped with a browser message that
+  didn't say which song. Now the phone reads its own copy first, checks every song file before packing, leaves out
+  any it can't read, and names them. The rest of the pack still saves.
+- **Every problem names the song or file and where it comes from**, on both apps: a local file on the phone, a local
+  file on the computer (with its path), a YouTube link (with the link) or a Spotify song matched on YouTube. Each one
+  says what went wrong in plain words and what to do, for example "Couldn't download "Synth Band - Night Drive" (a
+  YouTube link: …): YouTube (or the internet) couldn't be reached. Check the connection and try again."
+- **A progress window on the phone** for adding songs, opening a pack, saving a pack and reading YouTube or Spotify
+  links. It shows the overall progress, which step it's on ("Step 3 of 5: Saving the pack on this phone") and the song
+  or size it's working on. While songs are copied into the app, **Keep working** closes it and the copying goes on.
+- Saving a pack on the computer stops trying the rest of the YouTube songs after five identical failures again (the
+  new wording had broken that check).
+
 ## Lazy Mixtape Maker Playlist Helper 0.6.6
 
 **Live MilkDrop previews, Jaguar loops, and YouTube videos as visuals**

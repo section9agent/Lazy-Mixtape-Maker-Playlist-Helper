@@ -19,6 +19,7 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.HelperSongPack = api;
 })(typeof self !== 'undefined' ? self : this, function () {
+  const Problems = typeof module === 'object' && module.exports ? require('./problems') : self.HelperProblems;
   const EXT = '.lmmpack';
   const SESSION_ENTRY = 'session.lmmhelper';
   const SONG_DIR = 'songs/';
@@ -246,7 +247,33 @@
   // Returns { blob, packed, missing, places }: missing are phone songs the phone has no file for; places is
   // key(track) -> { start, size }, where each song's bytes sit in the pack (the phone plays them from there later).
   // A song's video clip goes in clips/ (files.get(clipKey(t))); `visuals` is a .lmmshaders text for the pack.
-  async function pack(session, files, Session, onProgress, { visuals = '' } = {}) {
+  // A file that says which song it belongs to when it can't be read, so a problem halfway through a pack names it.
+  function labelled(src, t, isClip) {
+    const doing = isClip ? 'read the video clip picked for' : 'read';
+    return {
+      lazy: true, size: src.size, type: src.type || '', name: src.name || '',
+      async read(a, b) {
+        try {
+          return await bytesOf(src, a, b);
+        } catch (e) {
+          throw e && e.plain ? e : Problems.songError(t, doing, e, 'phone');
+        }
+      },
+    };
+  }
+
+  // Reads the start and end of a file: enough to find a file the phone won't let the app read any more.
+  async function probe(src) {
+    const n = Math.min(64 * 1024, src.size);
+    if (!n) return;
+    await bytesOf(src, 0, n);
+    if (src.size > n) await bytesOf(src, src.size - n, src.size);
+  }
+
+  // labelReads: a file that can't be read while packing names its song.
+  // onCheck(done, total, track): progress while each file is checked. Files that can't be read are left out of
+  // the pack and come back in `unreadable` ([{ track, clip, error }]) instead of stopping the whole pack.
+  async function pack(session, files, Session, onProgress, { visuals = '', onCheck = null, labelReads = false } = {}) {
     const tracks = session.tracks.map((t) => ({ ...t, clip: t.clip ? { ...t.clip } : t.clip }));
     const entries = [];
     const missing = [];
@@ -262,7 +289,7 @@
         return;
       }
       t.packed = entryName(i, t.filename || f.name);
-      entries.push({ name: t.packed, blob: f });
+      entries.push({ name: t.packed, blob: f, track: t });
       n++;
     });
     // video clips: one copy each, however many songs use it
@@ -283,9 +310,32 @@
       }
       t.clip.packed = clipEntryName(i, t.clip.filename || f.name);
       clipAt.set(k, t.clip.packed);
-      entries.push({ name: t.clip.packed, blob: f });
+      entries.push({ name: t.clip.packed, blob: f, track: t, clip: true });
       clips++;
     });
+    // Check every file can still be read before packing, and leave out the ones that can't.
+    const unreadable = [];
+    const checks = entries.filter((e) => e.track);
+    for (let c = 0; c < checks.length; c++) {
+      const e = checks[c];
+      if (onCheck) onCheck(c, checks.length, e.track);
+      try {
+        await probe(e.blob);
+      } catch (err) {
+        unreadable.push({ track: e.track, clip: !!e.clip, error: err });
+        entries.splice(entries.indexOf(e), 1);
+        if (e.clip) {
+          for (const t of tracks) if (t.clip && t.clip.packed === e.name) delete t.clip.packed;
+          clips--;
+        } else {
+          delete e.track.packed;
+          n--;
+        }
+      }
+    }
+    if (onCheck) onCheck(checks.length, checks.length, null);
+    // (the phone's way: the pack is then read lazily, and a file that fails halfway says which song it was)
+    if (labelReads) for (const e of entries) if (e.track) e.blob = labelled(e.blob, e.track, e.clip);
     if (visuals) entries.push({ name: VISUALS_ENTRY, blob: new Blob([visuals], { type: 'application/json' }) });
     const text = Session.serialize({ ...session, tracks });
     entries.unshift(...coverEntries(Session.parse(text)));
@@ -295,7 +345,7 @@
     const places = new Map();
     for (const t of tracks) if (t.packed && at.has(t.packed)) places.set(key(t), at.get(t.packed));
     for (const t of tracks) if (t.clip && t.clip.packed && at.has(t.clip.packed)) places.set(clipKey(t), at.get(t.clip.packed));
-    return { blob, packed: n, clips, missing, places };
+    return { blob, packed: n, clips, missing, places, unreadable };
   }
 
   // ---------- zip reading (on the phone, to open a pack it saved or was sent) ----------

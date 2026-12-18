@@ -220,6 +220,20 @@
     </form>
   </dialog>
 
+  <dialog id="progDlg" class="prog-dlg" aria-live="polite">
+    <div class="dlg">
+      <h2 id="progTitle">Working…</h2>
+      <div class="prog-overall">
+        <div class="prog-bar"><div id="progBar"></div></div>
+        <span id="progPct">0%</span>
+      </div>
+      <p id="progStep" class="prog-step"></p>
+      <div class="prog-bar small"><div id="progStepBar"></div></div>
+      <p id="progDetail" class="prog-detail"></p>
+      <menu><button type="button" id="progHide" class="hidden">Keep working</button></menu>
+    </div>
+  </dialog>
+
   <dialog id="aboutDlg">
     <form method="dialog" class="dlg about">
       <h2 class="logo-main">LAZY MIXTAPE MAKER</h2>
@@ -234,6 +248,7 @@
         <li>FFmpeg (GPL/LGPL) via ffmpeg-static: MP3 and FLAC conversion, video merging and cover art</li>
         <li>music-metadata (MIT): reads song tags</li>
         <li>Capacitor (MIT): the Android app</li>
+        <li>Butterchurn and milkdrop-preset-converter (MIT): live MilkDrop previews</li>
         <li>Song info search uses the public Apple Music (iTunes) and Deezer catalogues</li>
       </ul>
       <menu>
@@ -244,6 +259,7 @@
     </form>
   </dialog>
 
+  <script src="../shared/problems.js"></script>
   <script src="../shared/names.js"></script>
   <script src="../shared/lmmbuiltins.js"></script>
   <script src="../shared/visuals.js"></script>

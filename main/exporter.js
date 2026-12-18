@@ -6,6 +6,7 @@
 //     My Mix.lmmhelper            this helper's session, to change the song list later
 //
 // Songs already in the folder from an earlier run are kept, so a stopped or failed build can just be run again.
+const Problems = require('../shared/problems');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -213,7 +214,7 @@ async function build({ session, parentDir, ytdlp, ffmpeg, packs = [], onEvent = 
         moveFile(got, dest);
         onEvent({ type: 'track', index: i, label, state: youtubeFile ? 'kept' : 'downloaded' });
       } else {
-        if (!fs.existsSync(t.path)) throw new Error(`The file is gone: ${t.path}`);
+        if (!fs.existsSync(t.path)) throw Object.assign(new Error(`The file is gone: ${t.path}`), { code: 'ENOENT' });
         const mine = owned(t);
         if (names.lmmReads(t.path)) {
           // music videos included, as they are; a song unpacked from a pack moves in (it was only waiting here)
@@ -239,14 +240,15 @@ async function build({ session, parentDir, ytdlp, ffmpeg, packs = [], onEvent = 
           onEvent({ type: 'track', index: i, label, state: 'tagged' });
         } catch (e) {
           if (signal && signal.aborted) throw new Error('Stopped');
-          onEvent({ type: 'stage', text: `The song info couldn't be written into "${label}": ${e.message}. Lazy Mixtape Maker will show the file's own.` });
+          onEvent({ type: 'stage', text: `${Problems.songLine(t, 'write the song info into the mixtape folder\'s copy of', e, 'computer', '')} Lazy Mixtape Maker will show the file's own info for it.` });
         }
       }
       done.push({ ...t, file: files[i] });
     } catch (e) {
       if (signal && signal.aborted) throw new Error('Stopped');
-      failed.push({ index: i, label, error: e.message });
-      onEvent({ type: 'track', index: i, label, state: 'failed', error: e.message });
+      const line = Problems.songLine(t, t.source === 'youtube' ? 'download' : 'copy', e, 'computer');
+      failed.push({ index: i, label, error: e.message, line });
+      onEvent({ type: 'track', index: i, label, state: 'failed', error: Problems.plain(e, 'computer'), line });
     }
   }
 
