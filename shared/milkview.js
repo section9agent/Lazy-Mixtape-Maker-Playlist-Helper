@@ -1,0 +1,136 @@
+// The live MilkDrop preview, from the app's side. Butterchurn (a WebGL MilkDrop player) draws the preset inside its
+// own sandboxed frame (milkdrop.html), because a preset's equations run as code there; the app only sends it
+// Butterchurn, the preset and the sound (postMessage), and hears back whether it loaded.
+// It looks close to Lazy Mixtape Maker's MilkDrop (projectM), not identical: the two engines differ in places.
+(function (root) {
+  const loaded = {};   // vendor scripts already added to the page
+  function script(src) {
+    if (!loaded[src]) {
+      loaded[src] = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = src;
+        s.onload = resolve;
+        s.onerror = () => reject(new Error(`Couldn't load ${src}`));
+        document.head.appendChild(s);
+      });
+    }
+    return loaded[src];
+  }
+
+  function b64Image(name, b64) {
+    const ext = String(name).toLowerCase().split('.').pop();
+    const type = ext === 'png' ? 'png' : ext === 'gif' ? 'gif' : ext === 'bmp' ? 'bmp' : 'jpeg';
+    return `data:image/${type};base64,${b64}`;
+  }
+
+  function create(frame) {
+    let ready = null;
+    let token = 0;
+    let codeSent = { bc: false, conv: false };
+    const waiters = new Map();
+    let analyser = null;
+    let pump = 0;
+    let running = false;
+    const buf = new Uint8Array(1024);
+
+    window.addEventListener('message', (e) => {
+      if (e.source !== frame.contentWindow) return;
+      const m = e.data || {};
+      if (m.type === 'ready' && ready) ready.resolve();
+      const w = waiters.get(m.token);
+      if (w && (m.type === 'loaded' || m.type === 'error')) {
+        waiters.delete(m.token);
+        w(m.type === 'loaded' ? '' : String(m.message || 'The preset could not be shown'));
+      } else if (m.type === 'error' && m.token === undefined && running) {
+        api.lastError = String(m.message || '');
+      }
+    });
+
+    function boot() {
+      if (ready) return ready.promise;
+      let resolve;
+      const promise = new Promise((r) => { resolve = r; });
+      ready = { promise, resolve };
+      codeSent = { bc: false, conv: false };
+      frame.src = 'milkdrop.html';
+      return promise;
+    }
+
+    async function send(key, file, global) {
+      if (codeSent[key]) return;
+      await script(file);
+      frame.contentWindow.postMessage({ type: 'code', code: [window[global]] }, '*');
+      codeSent[key] = true;
+    }
+
+    function feed() {
+      pump = requestAnimationFrame(feed);
+      if (!analyser || !running || !frame.contentWindow) return;
+      analyser.getByteTimeDomainData(buf);
+      const l = buf.slice(0, 1024);
+      frame.contentWindow.postMessage({ type: 'audio', l, r: l.slice() }, '*');
+    }
+
+    // Shows a visual of kind "milkdrop": one of Lazy Mixtape Maker's featured presets (id "milk:…") or one of yours
+    // (its .milk text in `source`, its pictures in `_milk_files`). Resolves '' when it's showing, otherwise why not.
+    async function load(sh) {
+      await boot();
+      await send('bc', 'vendor/butterchurn.src.js', 'LmmButterchurnSrc');
+      const msg = { type: 'preset', token: ++token, images: {} };
+      if (String(sh.id).startsWith('milk:')) {
+        await script('vendor/milkpresets.js');
+        const all = window.LmmMilkPresets || { presets: {}, images: {} };
+        msg.preset = all.presets[sh.id];
+        if (!msg.preset) return `${sh.name} couldn't be turned into a live preview here, but the mix will use it.`;
+        msg.images = all.images;
+      } else {
+        if (!sh.source) return `${sh.name} has no preset text here, so it can't be previewed, but the mix will use it.`;
+        await send('conv', 'vendor/milkconvert.src.js', 'LmmMilkConvertSrc');
+        msg.milk = sh.source;
+        for (const [name, b64] of Object.entries(sh._milk_files || {})) {
+          const base = String(name).split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
+          if (/\.(jpe?g|png|gif|bmp)$/i.test(name)) msg.images[base] = { data: b64Image(name, b64) };
+        }
+      }
+      const tok = msg.token;
+      const answer = new Promise((resolve) => {
+        waiters.set(tok, resolve);
+        setTimeout(() => {
+          if (waiters.has(tok)) {
+            waiters.delete(tok);
+            resolve('The MilkDrop preview took too long to start.');
+          }
+        }, 20000);
+      });
+      frame.contentWindow.postMessage(msg, '*');
+      const err = await answer;
+      if (!err) start();
+      return err;
+    }
+
+    function start() {
+      running = true;
+      if (frame.contentWindow) frame.contentWindow.postMessage({ type: 'start' }, '*');
+      if (!pump) pump = requestAnimationFrame(feed);
+    }
+
+    function stop() {
+      running = false;
+      if (frame.contentWindow) frame.contentWindow.postMessage({ type: 'stop' }, '*');
+      if (pump) cancelAnimationFrame(pump);
+      pump = 0;
+    }
+
+    const api = {
+      load,
+      start,
+      stop,
+      setAnalyser(a) { analyser = a; },
+      get running() { return running; },
+      lastError: '',
+    };
+    return api;
+  }
+
+  root.MilkView = { create };
+})(typeof self !== 'undefined' ? self : this);

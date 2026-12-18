@@ -112,9 +112,18 @@ Edited songs show their cover in the list and a pink ✎. Where the info goes:
 
 The **✎** box's **In the video** part picks what Lazy Mixtape Maker shows behind the song when it makes a video of the
 mix: let Lazy Mixtape Maker choose (the default), a visual from its library (built-in or one you added), a music
-video's own picture, or a video clip of your own, which loops silently for the whole song. A preview shows how it'll
-look, with the song's title card on top; Shadertoy visuals run live, and **▶ Play the song with it** makes them move
-to the song. MilkDrop and Jaguar CD visuals can't be previewed here, but Lazy Mixtape Maker plays them.
+video's own picture, a video clip of your own, or a YouTube video (paste its link), which loops silently for the
+whole song. A preview shows how it'll look, with the song's title card on top:
+
+- **Shadertoy** and **MilkDrop** visuals run live, and **▶ Play the song with it** makes them move to the song.
+  MilkDrop is drawn by Butterchurn, a web copy of MilkDrop, so it looks close to Lazy Mixtape Maker's but not
+  identical. One built-in preset ("Martin - pixies party (Hakan mash-up)") can't be converted and shows a note.
+- **Jaguar CD** visuals show a 2-second loop recorded from Lazy Mixtape Maker's own Jaguar engine playing a test beat
+  (`renderer/jaguar/`, made with `scripts/make-vlm-gifs.py`). In the mix they follow the song.
+- **YouTube videos** play muted in the preview. The computer downloads the video (MP4, up to 1080p) into the mix's
+  `clips` folder when it builds the mixtape, saves the project or puts song info into a saved mix. Packs carry the
+  link until it's downloaded. If a download fails, the build carries on and Lazy Mixtape Maker picks that song's
+  visual; the link stays in the session so the next build tries again.
 
 - **Computer**: your own visuals are read from Lazy Mixtape Maker's folder (`%APPDATA%\LazyMixtapeMaker`,
   `~/Library/Application Support/LazyMixtapeMaker`, `~/.local/share/LazyMixtapeMaker`, or `LMM_DATA_DIR`).
@@ -262,7 +271,10 @@ cd android && ./gradlew assembleDebug      (gradlew.bat assembleDebug on Windows
   playlist reading (`ytmusic.js`) and Spotify lists matched to YouTube Music (`spotify.js`).
 - `main/`: the desktop app (Electron): yt-dlp, ffmpeg, copying files, building the folder, starting Lazy Mixtape Maker,
   saving changes into a project through Lazy Mixtape Maker's command line (`projectedit.js`), unpacking song packs
-  (`songpack.js`) and previews (`preview.js`).
+  (`songpack.js`), previews (`preview.js`) and YouTube videos used as visuals (`ytclips.js`).
+- `renderer/milkdrop.html` + `shared/milkview.js`: the live MilkDrop preview, in a sandboxed frame. The vendored
+  Butterchurn files in `renderer/vendor/` come from `node scripts/make-milkdrop-vendor.js` (set `LMM_SRC` to also
+  convert Lazy Mixtape Maker's featured presets).
 - `test/lmm-real/`: tests that run the helper against Lazy Mixtape Maker's real session and plan code
   (set `LMM_SRC` to its source folder).
 - `renderer/platform-android.js` + `android-app/`: the Android app (Capacitor).

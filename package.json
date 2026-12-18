@@ -1,7 +1,7 @@
 {
   "name": "lmm-playlist-helper",
   "productName": "Lazy Mixtape Maker Playlist Helper",
-  "version": "0.6.5",
+  "version": "0.6.6",
   "description": "Companion app for Lazy Mixtape Maker: gathers songs from YouTube Music or your own files into one folder with an ordered playlist.",
   "main": "main/main.js",
   "author": "Emmanuel Hoachlander",
@@ -20,8 +20,10 @@
     "music-metadata": "^11.16.1"
   },
   "devDependencies": {
+    "butterchurn": "2.6.7",
     "electron": "^45.7.0",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "milkdrop-preset-converter": "0.1.2"
   },
   "build": {
     "appId": "app.lazymixtapemaker.playlisthelper",

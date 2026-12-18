@@ -311,7 +311,10 @@ async function build({ session, parentDir, ytdlp, ffmpeg, packs = [], onEvent = 
   const clipMoves = [];
   {
     const PE = require('./projectedit');
-    const withClip = tracks.filter((t) => t.visual === '@clip' && t.clip);
+    let withClip = tracks.filter((t) => t.visual === '@clip' && t.clip);
+    // YouTube videos picked as visuals are downloaded straight into the clips folder
+    const yt = await require('./ytclips').fetchAll(withClip, path.join(dir, 'clips'), { ytdlp, onEvent, signal });
+    if (yt.failed.length) withClip = withClip.filter((t) => !yt.failed.some((f) => f.track === t));
     const lost = [];
     const at = PE.placeClips(withClip, dir, { onMissing: (t) => lost.push(t) });
     if (lost.length) {
@@ -321,8 +324,9 @@ async function build({ session, parentDir, ytdlp, ffmpeg, packs = [], onEvent = 
       const f = at.get(t);
       if (!f) continue;
       const was = t.clip.path;
-      t.clip = { filename: path.basename(f), size: fs.statSync(f).size, path: f };
-      if (was !== f) clipMoves.push({ id: t.id, clip: t.clip });
+      const yt = t.clip.youtube ? { youtube: t.clip.youtube, ...(t.clip.ytTitle ? { ytTitle: t.clip.ytTitle } : {}) } : {};
+      t.clip = { filename: path.basename(f), size: fs.statSync(f).size, path: f, ...yt };
+      if (was !== f || t.clip.youtube) clipMoves.push({ id: t.id, clip: t.clip });
     }
     PE.tidyClips(dir, new Set([...at.values()].map((f) => path.resolve(f))));
   }

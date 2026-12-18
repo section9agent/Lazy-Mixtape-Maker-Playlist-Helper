@@ -157,10 +157,11 @@
     return sh.name;
   }
 
-  // Can the helper show this one moving? Only Shadertoy visuals: MilkDrop and the Jaguar CD need Lazy Mixtape
-  // Maker's own engines.
+  // Can the helper show this one moving? Shadertoy visuals with its own WebGL player, MilkDrop presets with
+  // Butterchurn (a close copy of Lazy Mixtape Maker's projectM). The Jaguar CD runs in an emulator inside Lazy Mixtape
+  // Maker, so the helper shows a short recorded loop of each effect instead.
   function canPreview(sh) {
-    return !!sh && family(sh) === 'shadertoy';
+    return !!sh && (family(sh) === 'shadertoy' || family(sh) === 'milkdrop');
   }
 
   // Everything that can be picked: the built-ins, then your own (Lazy Mixtape Maker's library on the computer, or
@@ -230,9 +231,45 @@
     return out;
   }
 
+  // ---- a YouTube video as a song's clip ----
+  // It is kept as a clip ("@clip") that remembers its link. The computer downloads it as an MP4 into the mix's
+  // "clips" folder when it builds the mixtape or saves the project; from then on it is a clip like any other.
+  function youtubeId(url) {
+    try {
+      const u = new URL(str(url).trim());
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+      if (!/(^|\.)youtube\.com$|^youtu\.be$/.test(u.hostname)) return '';
+      const id = u.hostname === 'youtu.be' ? u.pathname.slice(1) : u.searchParams.get('v') || (u.pathname.match(/^\/(shorts|embed|live)\/([\w-]{11})/) || [])[2];
+      return /^[\w-]{11}$/.test(id || '') ? id : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  // A clip for the YouTube video at `url` (null if it isn't a YouTube video link).
+  function youtubeClip(url, title) {
+    const id = youtubeId(url);
+    if (!id) return null;
+    const name = str(title, 120).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const clip = { filename: `${name || 'YouTube video'} [${id}].mp4`, size: 0, youtube: `https://www.youtube.com/watch?v=${id}` };
+    if (title) clip.ytTitle = str(title, 200);
+    return clip;
+  }
+
+  // The YouTube video id of a clip that came from YouTube ('' for a file of yours).
+  function clipYoutubeId(clip) {
+    return clip && clip.youtube ? youtubeId(clip.youtube) : '';
+  }
+
+  // A YouTube clip the computer hasn't downloaded yet (or whose download is gone).
+  function needsDownload(clip, exists = () => false) {
+    return !!clipYoutubeId(clip) && !(clip.path && exists(clip.path));
+  }
+
   // What a track's visual is, in a few words, for the tracklist.
   function describe(t, lib) {
     if (!t || !t.visual) return '';
+    if (t.visual === '@clip' && t.clip && t.clip.youtube) return `YouTube: ${t.clip.ytTitle || t.clip.filename}`;
     if (t.visual === '@clip') return t.clip ? `Clip: ${t.clip.filename}` : '';
     if (t.visual === '@video') return 'Its own video';
     const sh = lib && lib.get(t.visual);
@@ -240,5 +277,5 @@
   }
 
   return { ID, KINDS, BACKUP_EXT, CLIP_EXTS, MEDIA_MAX_B64, validId, isBuiltinId, family, cleanShader, cleanFiles, mediaInputs,
-    parseBackup, makeBackup, builtins, baseName, label, canPreview, library, embedFor, describe };
+    parseBackup, makeBackup, builtins, baseName, label, canPreview, library, embedFor, describe, youtubeId, youtubeClip, clipYoutubeId, needsDownload };
 });

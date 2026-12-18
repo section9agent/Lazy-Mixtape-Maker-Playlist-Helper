@@ -761,7 +761,9 @@
     };
     sel.appendChild(opt('', 'Let Lazy Mixtape Maker choose'));
     if (isVideoSong(t) || vis.choice === '@video') sel.appendChild(opt('@video', "▶ This song's own video"));
-    sel.appendChild(opt('@clip', vis.clip ? `▶ Video clip: ${vis.clip.filename}` : '▶ A video clip of mine…'));
+    const yt = !!(vis.clip && vis.clip.youtube);
+    sel.appendChild(opt('@clip', vis.clip && !yt ? `▶ Video clip: ${vis.clip.filename}` : '▶ A video clip of mine…'));
+    sel.appendChild(opt('@yt', yt ? `▶ YouTube video: ${vis.clip.ytTitle || vis.clip.filename}` : '▶ A YouTube video…'));
     const lib = vis.lib || V.library([], state.shaders, {});   // (built-ins only until the library is read)
     if (vis.choice && !vis.choice.startsWith('@') && !lib.get(vis.choice)) {
       sel.appendChild(opt(vis.choice, `${vis.choice} (not in Lazy Mixtape Maker on this ${isDesktop ? 'computer' : 'phone'})`));
@@ -772,12 +774,12 @@
       for (const sh of g.items) og.appendChild(opt(sh.id, V.label(sh)));
       sel.appendChild(og);
     }
-    sel.value = vis.choice;
+    sel.value = vis.choice === '@clip' && yt ? '@yt' : vis.choice;
   }
 
   function stageMode(mode, msg) {
     const st = $('visStage');
-    st.classList.remove('shader', 'video', 'still', 'has-msg-full');
+    st.classList.remove('shader', 'video', 'still', 'frame', 'milk', 'has-msg-full');
     if (mode) st.classList.add(mode);
     else st.classList.add('has-msg-full');
     $('visMsg').textContent = msg || '';
@@ -785,11 +787,13 @@
 
   function stopStage() {
     if (vis.view) vis.view.stop();
+    if (vis.milk) vis.milk.stop();
     const v = $('visVideo');
     v.pause();
     v.removeAttribute('src');
     v.load();
     $('visStill').removeAttribute('src');
+    $('visFrame').removeAttribute('src');
   }
 
   function stopSong() {
@@ -805,6 +809,7 @@
     const v = $('visVideo');
     v.muted = true;
     if (vis.view) vis.view.setAnalyser(null);
+    if (vis.milk) vis.milk.setAnalyser(null);
   }
 
   // Where a picture or clip a visual uses can be seen (the computer's Lazy Mixtape Maker folder, or what a
@@ -832,14 +837,48 @@
     return m.embed ? null : m.mediaUrl || m.url;
   }
 
+  // Whether a picture that comes with the app is there (an older build may not have it).
+  function imageLoads(url) {
+    return new Promise((resolve) => {
+      const im = new Image();
+      im.onload = () => resolve(true);
+      im.onerror = () => resolve(false);
+      im.src = url;
+    });
+  }
+
   async function showVisual() {
     const t = state.tracks[info.index];
     if (!t) return;
     const tok = ++vis.token;
     stopStage();
-    $('visClip').classList.toggle('hidden', vis.choice !== '@clip');
+    const ytClip = vis.choice === '@clip' && vis.clip && vis.clip.youtube ? vis.clip : null;
+    $('visClip').classList.toggle('hidden', vis.choice !== '@clip' || !!ytClip);
+    $('visYtRow').classList.toggle('hidden', !ytClip && $('visSelect').value !== '@yt');
     $('visNote').textContent = '';
     const c = vis.choice;
+    if (ytClip) {
+      // the downloaded file when this computer (or phone) has one, otherwise YouTube's own player, muted
+      let url = '';
+      if (ytClip.path || ytClip.packed || ytClip.size) url = H.clipUrl ? await H.clipUrl(ytClip).catch(() => '') : '';
+      if (tok !== vis.token) return;
+      if (url) {
+        const v = $('visVideo');
+        v.muted = true;
+        v.loop = true;
+        v.src = url;
+        v.play().catch(() => {});
+        stageMode('video', '');
+      } else {
+        const id = V.clipYoutubeId(ytClip);
+        $('visFrame').src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&mute=1&loop=1&playlist=${id}&controls=0&playsinline=1&rel=0&modestbranding=1`;
+        stageMode('frame', '');
+      }
+      $('visNote').textContent = isDesktop
+        ? 'The video loops, silent, for as long as the song plays. The helper downloads it as an MP4 into the mix\'s "clips" folder when you build the mixtape or save the project.'
+        : 'The video loops, silent, for as long as the song plays. The computer downloads it as an MP4 and keeps it with the mix when it builds the mixtape or saves the project.';
+      return;
+    }
     if (!c) {
       stageMode('', 'Lazy Mixtape Maker picks a visual for this song when it makes the video, leaning on how lively the song is.'
         + (isVideoSong(t) ? ' This song is a video, so it shows its own picture unless you choose something here.' : ''));
@@ -885,16 +924,53 @@
       return;
     }
     if (V.family(sh) === 'jaguar') {
-      const url = H.vlmThumb ? await H.vlmThumb(sh.id).catch(() => '') : '';
+      // a short loop recorded from Lazy Mixtape Maker's own Jaguar engine (comes with the helper); the computer
+      // falls back on Lazy Mixtape Maker's still picture
+      const m = /^vlm:(\d+)-(\d+)$/.exec(sh.id);
+      let url = m ? `jaguar/${m[1]}-${m[2]}.gif` : '';
+      let loop = !!url;
+      if (url && !(await imageLoads(url))) url = '';
+      if (!url && H.vlmThumb) {
+        url = await H.vlmThumb(sh.id).catch(() => '');
+        loop = false;
+      }
       if (tok !== vis.token) return;
       if (url) {
         $('visStill').src = url;
-        stageMode('still', 'A still picture: the Jaguar CD Virtual Light Machine only moves inside Lazy Mixtape Maker.');
+        stageMode('still', '');
+        $('visNote').textContent = loop
+          ? "A short loop of this effect, recorded from Lazy Mixtape Maker's own Jaguar engine playing a test beat. In the mix it follows the song."
+          : 'A still picture: the Jaguar CD Virtual Light Machine only moves inside Lazy Mixtape Maker.';
       } else stageMode('', `${sh.name}: the Jaguar CD Virtual Light Machine runs in Lazy Mixtape Maker's own engine, so it can't be previewed here.`);
       return;
     }
+    if (V.family(sh) === 'milkdrop') {
+      if (!window.MilkView) {
+        stageMode('', `${sh.name} is a MilkDrop preset. It can't be previewed here, but the mix will use it.`);
+        return;
+      }
+      if (!vis.milk) vis.milk = window.MilkView.create($('visMilk'));
+      stageMode('milk', 'Starting MilkDrop…');
+      let err = '';
+      try {
+        err = await vis.milk.load(sh);
+      } catch (e) {
+        err = e.message || String(e);
+      }
+      if (tok !== vis.token) return;
+      if (err) {
+        vis.milk.stop();
+        stageMode('', `${sh.name}: ${err}`);
+        return;
+      }
+      $('visMsg').textContent = '';
+      if (vis.audio && vis.analyser) vis.milk.setAnalyser(vis.analyser);
+      $('visNote').textContent = "A close copy of how Lazy Mixtape Maker draws this preset (it uses a different MilkDrop engine, so details can differ). "
+        + (vis.playing ? 'Moving to the song.' : 'Moving to a stand-in beat. Play the song to see it move to the music.');
+      return;
+    }
     if (!V.canPreview(sh)) {
-      stageMode('', `${sh.name} is a MilkDrop preset. Lazy Mixtape Maker draws those with its own engine, so it can't be previewed here, but the mix will use it.`);
+      stageMode('', `${sh.name} can't be previewed here, but the mix will use it.`);
       return;
     }
     if (!window.ShaderView.supported()) {
@@ -951,15 +1027,62 @@
   $('visSelect').addEventListener('change', () => guard(async () => {
     const t = state.tracks[info.index];
     const before = vis.choice;
+    if ($('visSelect').value === '@yt') {
+      $('visYtRow').classList.remove('hidden');
+      if (vis.clip && vis.clip.youtube) {
+        $('visYtUrl').value = vis.clip.youtube;
+        vis.choice = '@clip';
+        await showVisual();
+        return;
+      }
+      vis.token++;
+      stopStage();
+      $('visClip').classList.add('hidden');
+      $('visYtUrl').value = '';
+      stageMode('', 'Paste a link to a YouTube video, then press "Use this video". It plays on a loop, without its sound, while this song plays.');
+      $('visNote').textContent = '';
+      $('visYtUrl').focus();
+      return;
+    }
     vis.choice = $('visSelect').value;
-    if (vis.choice === '@clip' && !vis.clip) {
+    if (vis.choice === '@clip' && (!vis.clip || vis.clip.youtube)) {
+      const had = vis.clip;
       const c = await H.pickClip();
       if (c) vis.clip = c;
-      else vis.choice = before;   // no clip picked: back to what it was
+      else {
+        vis.clip = had;
+        vis.choice = before;   // no clip picked: back to what it was
+      }
       fillVisualSelect(t);
     }
     await showVisual();
   }));
+  // A YouTube video as the song's visual: kept as its link; the computer downloads it when it makes the mix.
+  $('visYtUse').addEventListener('click', () => guard(async () => {
+    const t = state.tracks[info.index];
+    const url = $('visYtUrl').value.trim();
+    const id = V.youtubeId(url);
+    if (!id) throw new Error("That isn't a link to a YouTube video. Copy the link from the video's Share button and paste it here.");
+    const watch = `https://www.youtube.com/watch?v=${id}`;
+    let title = '';
+    $('visNote').textContent = 'Looking the video up…';
+    try {
+      const found = await H.resolve(watch);
+      title = (found && found[0] && found[0].title) || '';
+    } catch (e) {
+      // the link still works without its title
+    }
+    vis.clip = V.youtubeClip(watch, title);
+    vis.choice = '@clip';
+    fillVisualSelect(t);
+    await showVisual();
+  }));
+  $('visYtUrl').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      $('visYtUse').click();
+    }
+  });
   $('visClip').addEventListener('click', () => guard(async () => {
     const c = await H.pickClip();
     if (!c) return;
@@ -1003,6 +1126,7 @@
       src.connect(vis.analyser);
       vis.analyser.connect(vis.ctx.destination);
       if (vis.view && vis.view.running) vis.view.setAnalyser(vis.analyser);
+      if (vis.milk && vis.milk.running) vis.milk.setAnalyser(vis.analyser);
     }
     el2.addEventListener('error', () => {
       if (vis.playing && el2 === vis.audio) {
@@ -1014,7 +1138,7 @@
     vis.playing = true;
     $('visPlay').classList.add('on');
     $('visPlay').textContent = '■ Stop the song';
-    $('visNote').textContent = vis.choice && !vis.choice.startsWith('@') && vis.view && vis.view.running ? 'Moving to the song.' : '';
+    $('visNote').textContent = vis.choice && !vis.choice.startsWith('@') && ((vis.view && vis.view.running) || (vis.milk && vis.milk.running)) ? 'Moving to the song.' : '';
   }, e.currentTarget));
   for (const id of ['infoTitle', 'infoArtist']) $(id).addEventListener('input', () => state.tracks[info.index] && showCard(state.tracks[info.index]));
 

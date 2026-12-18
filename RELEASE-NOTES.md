@@ -1,3 +1,20 @@
+## Lazy Mixtape Maker Playlist Helper 0.6.6
+
+**Live MilkDrop previews, Jaguar loops, and YouTube videos as visuals**
+
+- **MilkDrop previews run live** on both apps, for the built-in presets and your own. They move to a stand-in beat,
+  or to the song when you press **▶ Play the song with it**. They're drawn by Butterchurn, a web copy of MilkDrop, so
+  they're close to Lazy Mixtape Maker's but small details can differ. One built-in preset ("Martin - pixies party
+  (Hakan mash-up)") can't be converted and shows a note instead.
+- **Jaguar CD visuals show a short loop** in place of a still: a 2-second GIF of each of the 90 effects, recorded from
+  Lazy Mixtape Maker's own Jaguar engine playing a test beat (about 70 KB each). In the mix they follow the song.
+- **A YouTube video as a song's visual**, on both apps: pick **▶ A YouTube video…** under **In the video**, paste the
+  link and press **Use this video**. The preview plays it muted. The computer downloads it as an MP4 (up to 1080p)
+  into the mix's `clips` folder when it builds the mixtape, saves the project or puts song info into a saved mix, and
+  it's tidied like any other clip. Packs from either app carry the link. If a video can't be downloaded, the build
+  still finishes, says which one failed, and Lazy Mixtape Maker picks that song's visual; the link stays in the
+  session so the next build tries again.
+
 ## Lazy Mixtape Maker Playlist Helper 0.6.5
 
 **Pick what plays in the video behind each song, on both apps**

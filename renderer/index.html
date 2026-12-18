@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; img-src 'self' https: data: blob: helpermedia:; style-src 'self'; script-src 'self'; connect-src 'self' https: helpermedia:; media-src 'self' file: blob: https: helpermedia:; frame-src https://www.youtube-nocookie.com">
+        content="default-src 'self'; img-src 'self' https: data: blob: helpermedia:; style-src 'self'; script-src 'self'; connect-src 'self' https: helpermedia:; media-src 'self' file: blob: https: helpermedia:; frame-src 'self' file: https://www.youtube-nocookie.com">
   <title>Lazy Mixtape Maker Playlist Helper</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -185,10 +185,16 @@
           <button type="button" id="visClip" class="small">Choose clip…</button>
           <button type="button" id="visPlay" class="small ghost">▶ Play the song with it</button>
         </div>
+        <div id="visYtRow" class="vis-row hidden">
+          <input id="visYtUrl" type="url" inputmode="url" placeholder="Paste a YouTube video link" aria-label="YouTube video link">
+          <button type="button" id="visYtUse" class="small neon">Use this video</button>
+        </div>
         <div id="visStage" class="vis-stage">
           <canvas id="visCanvas"></canvas>
           <video id="visVideo" muted loop playsinline></video>
           <img id="visStill" alt="">
+          <iframe id="visMilk" title="MilkDrop preview" sandbox="allow-scripts"></iframe>
+          <iframe id="visFrame" title="Preview" allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>
           <div id="visMsg" class="vis-msg"></div>
           <div id="visCard" class="vis-card"><span id="visCardCover" class="cover-thumb"></span><div><b id="visCardTitle"></b><span id="visCardArtist"></span></div></div>
         </div>
@@ -243,6 +249,7 @@
   <script src="../shared/visuals.js"></script>
   <script src="../shared/session.js"></script>
   <script src="../shared/shaderview.js"></script>
+  <script src="../shared/milkview.js"></script>
   <script src="../shared/ytmusic.js"></script>
   <script src="../shared/spotify.js"></script>
   <script src="../shared/songinfo.js"></script>

@@ -278,7 +278,7 @@ async function open(file, { dir, dirFor, clipsDirFor, onEvent } = {}) {
     const safe = c.packed && Pack.safeClipEntry(c.packed);
     const entry = safe && (byName.get(prefix + safe) || byName.get(safe));
     if (!entry) {
-      if (!c.path || !fileSize(c.path)) missingClips.push(t);
+      if ((!c.path || !fileSize(c.path)) && !c.youtube) missingClips.push(t);   // (a YouTube one is downloaded later)
       const { packed, ...rest } = c;
       t.clip = rest;
       continue;
@@ -316,6 +316,7 @@ async function open(file, { dir, dirFor, clipsDirFor, onEvent } = {}) {
       }
       got = { filename: path.basename(dest), size: entry.usize, path: dest, fromPack: true };
     }
+    if (c.youtube) Object.assign(got, { youtube: c.youtube }, c.ytTitle ? { ytTitle: c.ytTitle } : {});
     clipDone.set(safe, got);
     t.clip = { ...got };
   }
@@ -508,11 +509,14 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
     if (t.visual !== '@clip' || !t.clip) continue;
     const c = t.clip;
     const where = (c.path && fileSize(c.path) && c.path) || (c.computerPath && path.isAbsolute(c.computerPath) && fileSize(c.computerPath) && c.computerPath) || '';
+    const yt = c.youtube ? { youtube: c.youtube, ...(c.ytTitle ? { ytTitle: c.ytTitle } : {}) } : {};
     if (!where) {
-      clipsMissing.push(`${Names.displayName(t)} (clip ${c.filename})`);
+      // a YouTube video not downloaded yet travels as its link (the phone plays it in YouTube's player)
+      if (c.youtube) tracks[i] = { ...t, clip: { filename: c.filename, size: 0, ...yt } };
+      else clipsMissing.push(`${Names.displayName(t)} (clip ${c.filename})`);
       continue;
     }
-    const clip = { filename: path.basename(where), size: fileSize(where), computerPath: where };
+    const clip = { filename: path.basename(where), size: fileSize(where), computerPath: where, ...yt };
     tracks[i] = { ...t, clip };
     files.set(Pack.clipKey(tracks[i]), await fs.openAsBlob(where));
   }

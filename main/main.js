@@ -14,6 +14,7 @@ const YtMusic = require('../shared/ytmusic');
 const exporter = require('./exporter');
 const lmm = require('./lmm');
 const projectEdit = require('./projectedit');
+const YtClips = require('./ytclips');
 const songPack = require('./songpack');
 const LP = require('../shared/lmmproject');
 const Session = require('../shared/session');
@@ -464,10 +465,16 @@ app.whenReady().then(() => {
     const s = loadSettings();
     building = new AbortController();
     try {
+      const clean = items.map((t) => Session.cleanTrack(t));
+      // YouTube videos picked as visuals go straight into the project's clips folder
+      await YtClips.fetchAll(clean, path.join(path.dirname(file), 'clips'), {
+        ytdlp, signal: building.signal, onEvent: (ev) => send('build:event', ev),
+      });
       return await projectEdit.save({
         file,
         expectHash: hash,
-        items: items.map((t) => Session.cleanTrack(t)),
+        // (a video that couldn't be downloaded: Lazy Mixtape Maker chooses that song's visual)
+        items: clean.map((t) => (YtClips.waiting([t]).length ? { ...t, visual: undefined, clip: undefined } : t)),
         covers: Session.cleanCovers(covers, items),
         shaders: shadersFor(items, shaders),
         runLmm: (args, o) => lmm.runCli(lmmPath || (lmmPath = needLmm()), args, o),
@@ -513,6 +520,8 @@ app.whenReady().then(() => {
       return { ...c, file: fileOf.get(t.id) || t.file || '' };
     });
     if (!tracks.some((t) => t.file)) throw new Error('Build the mixtape folder first, open it in Lazy Mixtape Maker and save the mix there; then pick that saved mix.');
+    await YtClips.fetchAll(tracks, path.join(path.dirname(file), 'clips'), { ytdlp, onEvent: (ev) => send('build:event', ev) });
+    for (const t of YtClips.waiting(tracks)) delete t.visual;   // couldn't be downloaded: Lazy Mixtape Maker chooses
     return { file, ...projectEdit.applyToMix({ file, tracks, covers: Session.cleanCovers(session.covers, tracks), shaders: shadersFor(tracks, session.shaders) }) };
   });
   handle('lmm:openProject', (file) => {

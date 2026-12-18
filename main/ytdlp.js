@@ -180,6 +180,35 @@ class YtDlp {
     return file;
   }
 
+  // A YouTube video to loop as a song's visual: the picture only (the clip plays silent), as an MP4 that Lazy
+  // Mixtape Maker reads (H.264 up to 1080p where YouTube has it). Saved as `file`; returns its path.
+  async downloadClip(url, file, { onProgress, signal } = {}) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const stem = file.replace(/\.mp4$/i, '');
+    let got = null;
+    await this._run([
+      '--no-playlist', '--no-warnings', '--newline', '--progress', '--no-simulate', '--no-part',
+      '-f', 'bv*[height<=1080][vcodec^=avc1][ext=mp4]/bv*[height<=1080][ext=mp4]/bv*[height<=1080]/b[height<=1080]/b',
+      '--remux-video', 'mp4',
+      '--ffmpeg-location', this.bins.ffmpeg() || 'ffmpeg',
+      '-o', `${stem}.%(ext)s`,
+      '--progress-template', 'download:[progress] %(progress._percent_str)s',
+      '--print', 'after_move:[file] %(filepath)s',
+      url,
+    ], {
+      signal,
+      onLine: (line) => {
+        const m = /^\[progress\]\s*([\d.]+)%/.exec(line);
+        if (m && onProgress) onProgress(Math.min(100, parseFloat(m[1])));
+        const f = /^\[file\]\s*(.+)$/.exec(line);
+        if (f) got = f[1].trim();
+      },
+    });
+    if (!got || !fs.existsSync(got)) throw new Error('yt-dlp finished but the downloaded video is missing');
+    if (path.resolve(got) !== path.resolve(file)) fs.renameSync(got, file);
+    return file;
+  }
+
   // A short-lived copy to listen to before adding: the sound only (small and quick), or YouTube's small
   // 360p MP4 for a music video. Saved into `dir`; returns the file's path.
   async preview(url, dir, { kind = '', signal } = {}) {

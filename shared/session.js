@@ -47,6 +47,12 @@
     if (c.computerPath) out.computerPath = str(c.computerPath);      // where it was on the computer that packed it
     if (c.device) out.device = true;                          // picked on a phone
     if (c.fromPack) out.fromPack = true;                      // unpacked from a song pack by this helper (can be moved)
+    // a YouTube video as the clip: the computer downloads it (as an MP4) when it makes the mix; until then only
+    // the link travels (the phone and the preview play it in YouTube's own player)
+    if (YT_URL.test(str(c.youtube))) {
+      out.youtube = str(c.youtube).slice(0, 300);
+      if (c.ytTitle) out.ytTitle = str(c.ytTitle).slice(0, 200);
+    }
     return out;
   }
 

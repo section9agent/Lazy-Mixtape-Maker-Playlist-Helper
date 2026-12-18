@@ -278,7 +278,7 @@
       }
       const f = files.get(k);
       if (!f) {
-        missing.push({ ...t, missingClip: true });
+        if (!t.clip.youtube) missing.push({ ...t, missingClip: true });   // a YouTube video goes as its link
         return;
       }
       t.clip.packed = clipEntryName(i, t.clip.filename || f.name);

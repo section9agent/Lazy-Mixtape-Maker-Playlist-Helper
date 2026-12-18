@@ -1,0 +1,138 @@
+<!doctype html>
+<!-- The live MilkDrop preview. It runs in its own sandboxed frame because MilkDrop presets are small programs
+     (Butterchurn turns their equations into JavaScript and runs them); here they can't reach the app or your files.
+     The app sends it Butterchurn's code, the preset and the sound, through postMessage. -->
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; img-src data: blob:; style-src 'unsafe-inline'">
+<style>html, body { margin: 0; height: 100%; background: #000; overflow: hidden; } canvas { width: 100%; height: 100%; display: block; }</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(function () {
+  'use strict';
+  const canvas = document.getElementById('c');
+  const N = 1024;
+  let viz = null;
+  let running = false;
+  let lastAudio = 0;
+  let audio = { l: new Uint8Array(N).fill(128), r: new Uint8Array(N).fill(128) };
+  let raf = 0;
+  const t0 = performance.now();
+  const say = (m) => parent.postMessage(m, '*');
+
+  function size() {
+    const r = window.devicePixelRatio || 1;
+    const w = Math.max(64, Math.round(canvas.clientWidth * r));
+    const h = Math.max(36, Math.round(canvas.clientHeight * r));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      if (viz) viz.setRendererSize(w, h);
+    }
+  }
+
+  // A stand-in beat (126 bpm kick, hats and a bass line) while no song plays.
+  function standIn() {
+    const t = (performance.now() - t0) / 1000;
+    const beat = 60 / 126;
+    const ph = t % beat;
+    const kick = Math.exp(-ph * 9);
+    const hat = Math.exp(-(((t + beat / 2) % beat)) * 60);
+    const bassF = [55, 55, 65.4, 49][Math.floor(t / (4 * beat)) % 4];
+    const l = audio.l;
+    for (let i = 0; i < N; i++) {
+      const s = i / 44100;
+      let v = 0.8 * kick * Math.sin(2 * Math.PI * (50 + 80 * kick) * (ph + s))
+        + 0.25 * Math.sign(Math.sin(2 * Math.PI * bassF * (t + s)))
+        + 0.15 * hat * (Math.random() * 2 - 1);
+      v = Math.max(-1, Math.min(1, v));
+      l[i] = Math.round(128 + 127 * v);
+    }
+    audio.r.set(l);
+  }
+
+  function frame() {
+    raf = requestAnimationFrame(frame);
+    if (!viz || !running) return;
+    size();
+    if (performance.now() - lastAudio > 300) standIn();
+    const mono = new Uint8Array(N);
+    for (let i = 0; i < N; i++) mono[i] = (audio.l[i] + audio.r[i]) >> 1;
+    try {
+      viz.render({ audioLevels: { timeByteArray: mono, timeByteArrayL: audio.l, timeByteArrayR: audio.r } });
+    } catch (e) {
+      running = false;
+      say({ type: 'error', message: String(e && e.message || e) });
+    }
+  }
+
+  function ensureViz() {
+    if (viz) return viz;
+    const B = window.butterchurn && (window.butterchurn.default || window.butterchurn);
+    if (!B) throw new Error("Butterchurn didn't load");
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) throw new Error("This screen can't draw MilkDrop presets (WebGL 2 isn't available)");
+    const ctx = new OfflineAudioContext(2, 44100, 44100);
+    size();
+    viz = B.createVisualizer(ctx, canvas, { width: canvas.width, height: canvas.height, pixelRatio: 1, textureRatio: 1 });
+    return viz;
+  }
+
+  async function load(m) {
+    let preset = m.preset;
+    if (!preset && m.milk) {
+      const conv = window.milkdropPresetConverter;
+      if (!conv) throw new Error("The MilkDrop converter didn't load");
+      preset = await conv.convertPreset(String(m.milk));
+    }
+    if (!preset) throw new Error('No preset to show');
+    const v = ensureViz();
+    const images = {};
+    for (const [name, im] of Object.entries(m.images || {})) {
+      if (!im || !/^data:image\//.test(String(im.data))) continue;
+      let { width, height } = im;
+      if (!width || !height) {
+        const probe = new Image();
+        await new Promise((r) => { probe.onload = r; probe.onerror = r; probe.src = im.data; });
+        width = probe.naturalWidth || 256;
+        height = probe.naturalHeight || 256;
+      }
+      images[name] = { data: im.data, width, height };
+    }
+    if (Object.keys(images).length) v.loadExtraImages(images);
+    v.loadPreset(preset, 0);
+    running = true;
+    say({ type: 'loaded', token: m.token });
+  }
+
+  window.addEventListener('message', (e) => {
+    if (e.source !== parent) return;
+    const m = e.data || {};
+    try {
+      if (m.type === 'code') {
+        for (const src of m.code || []) (0, eval)(String(src));
+        say({ type: 'code-ok' });
+      } else if (m.type === 'preset') {
+        load(m).catch((err) => say({ type: 'error', token: m.token, message: String(err && err.message || err) }));
+      } else if (m.type === 'audio') {
+        if (m.l && m.l.length === N) audio.l = m.l;
+        if (m.r && m.r.length === N) audio.r = m.r;
+        lastAudio = performance.now();
+      } else if (m.type === 'stop') {
+        running = false;
+      } else if (m.type === 'start') {
+        running = !!viz;
+      }
+    } catch (err) {
+      say({ type: 'error', token: m.token, message: String(err && err.message || err) });
+    }
+  });
+  raf = requestAnimationFrame(frame);
+  say({ type: 'ready' });
+})();
+</script>
+</body>
+</html>

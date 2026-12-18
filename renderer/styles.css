@@ -322,15 +322,18 @@ body.drag-on { overscroll-behavior: none; }
 .vis-row select { flex: 1; min-width: 220px; }
 .vis-stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; overflow: hidden;
   border: 1px solid var(--blue); box-shadow: 0 0 18px rgba(41, 198, 255, 0.25), inset 0 0 40px rgba(155, 92, 255, 0.15); }
-.vis-stage canvas, .vis-stage video, #visStill { position: absolute; inset: 0; width: 100%; height: 100%; display: none; }
+.vis-stage canvas, .vis-stage video, #visStill, #visFrame, #visMilk { position: absolute; inset: 0; width: 100%; height: 100%; display: none; }
 .vis-stage video, #visStill { object-fit: contain; background: #000; }
-.vis-stage.shader canvas, .vis-stage.video video, .vis-stage.still #visStill { display: block; }
+.vis-stage.shader canvas, .vis-stage.video video, .vis-stage.still #visStill, .vis-stage.frame #visFrame, .vis-stage.milk #visMilk { display: block; }
+#visFrame, #visMilk { border: 0; background: #000; }
+#visStill { image-rendering: auto; }
+.vis-row input { flex: 1; min-width: 220px; }
 .vis-msg { position: absolute; inset: 0; display: grid; place-items: center; padding: 18px 24px; text-align: center; color: var(--muted);
   font-size: 13px; line-height: 1.45; background: radial-gradient(circle at 50% 120%, rgba(255, 62, 165, 0.25), transparent 60%),
   linear-gradient(180deg, #0a0620, #170c3d); }
 .vis-msg:empty { display: none; }
-.vis-stage.shader .vis-msg, .vis-stage.video .vis-msg, .vis-stage.still .vis-msg { background: rgba(10, 6, 30, 0.72); inset: auto 0 0 0; padding: 6px 10px; display: block; }
-.vis-stage.shader .vis-msg:empty, .vis-stage.video .vis-msg:empty, .vis-stage.still .vis-msg:empty { display: none; }
+.vis-stage.shader .vis-msg, .vis-stage.video .vis-msg, .vis-stage.still .vis-msg, .vis-stage.frame .vis-msg, .vis-stage.milk .vis-msg { background: rgba(10, 6, 30, 0.72); inset: auto 0 0 0; padding: 6px 10px; display: block; }
+.vis-stage.shader .vis-msg:empty, .vis-stage.video .vis-msg:empty, .vis-stage.still .vis-msg:empty, .vis-stage.frame .vis-msg:empty, .vis-stage.milk .vis-msg:empty { display: none; }
 .vis-card { position: absolute; left: 3%; bottom: 5%; display: flex; gap: 8px; align-items: center; max-width: 60%; padding: 6px 10px 6px 6px;
   background: rgba(0, 0, 0, 0.55); border-radius: 8px; pointer-events: none; }
 .vis-card .cover-thumb { width: 40px; height: 40px; flex: none; }
