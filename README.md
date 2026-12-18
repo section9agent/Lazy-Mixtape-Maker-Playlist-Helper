@@ -218,8 +218,27 @@ Builds come from GitHub Actions as a draft release (Actions tab → **Build apps
 
 ## Building it yourself
 
+### On Windows, the easy way
+
+1. Install **Node.js** 24 or newer, the "LTS" version from https://nodejs.org (the desktop app also builds with 22).
+2. For the Android app, also install **Android Studio** from https://developer.android.com/studio. Open it once and
+   let its setup download the Android SDK (the "Standard" setup is fine). It brings the Java the build needs.
+3. Get this repository onto the PC: **Code → Download ZIP** on GitHub and unzip it, or `git clone` it.
+4. Double-click **build-windows.bat** in the main folder.
+
+It checks for each tool first and says what's missing, then builds the Windows app and the Android APK and opens the
+`dist` folder with them in it. The first run downloads a lot (Electron, Gradle and the Android build tools) and can
+take a while; later runs are much quicker. To build one only, run `build-windows.bat desktop` or
+`build-windows.bat android` from a command prompt in that folder. The APK is a test ("debug") build, the same kind
+the GitHub builds make; Android asks to allow installing from your file manager the first time.
+
+### Any system, step by step
+
+`node scripts/build-local.js` does the same on Windows, Mac or Linux (add `desktop` or `android` to build one). Or by
+hand:
+
 ```
-npm install
+npm ci
 npm run fetch-bin      # downloads yt-dlp and Deno into bin/ for this computer
 npm start              # run from source
 npm test
@@ -230,9 +249,9 @@ Android (needs Node 24, JDK 21 and the Android SDK):
 
 ```
 cd android-app
-npm install
+npm ci
 npm run sync
-cd android && ./gradlew assembleDebug
+cd android && ./gradlew assembleDebug      (gradlew.bat assembleDebug on Windows)
 ```
 
 ## How it's put together
