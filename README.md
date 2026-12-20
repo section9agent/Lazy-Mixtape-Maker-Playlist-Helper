@@ -124,14 +124,20 @@ Edited songs show their cover in the list and a pink ✎. Where the info goes:
 The **✎** box's **In the video** part picks what Lazy Mixtape Maker shows behind the song when it makes a video of the
 mix: let Lazy Mixtape Maker choose (the default), a visual from its library (built-in or one you added), a music
 video's own picture, a video clip of your own, or a YouTube video (paste its link), which loops silently for the
-whole song. A preview shows how it'll look, with the song's title card on top:
+whole song. A preview shows how it'll look, with the song's title card on top. The preview and the song always go
+together: picking a visual starts the song with it, **■ Stop the song** stops both, and until the song plays the
+visual shows a still frame. When the song can't play in the preview, the visual stays still.
 
-- **Shadertoy** and **MilkDrop** visuals run live, and **▶ Play the song with it** makes them move to the song.
+In the song list, a line under each song's title and artist says what its video uses: **Own video**, **YouTube
+clip**, **External video** (a clip of your own, or a video other than the song's own), or the visual's name. Songs
+left on "Let Lazy Mixtape Maker choose" have no line.
+
+- **Shadertoy** and **MilkDrop** visuals run live with the song.
   MilkDrop is drawn by Butterchurn, a web copy of MilkDrop, so it looks close to Lazy Mixtape Maker's but not
   identical. One built-in preset ("Martin - pixies party (Hakan mash-up)") can't be converted and shows a note.
-- **Jaguar CD** visuals show a 2-second loop recorded from Lazy Mixtape Maker's own Jaguar engine playing a test beat
+- **Jaguar CD** visuals show a 2-second loop (while the song plays) recorded from Lazy Mixtape Maker's own Jaguar engine playing a test beat
   (`renderer/jaguar/`, made with `scripts/make-vlm-gifs.py`). In the mix they follow the song.
-- **YouTube videos** play muted in the preview. The computer downloads the video (MP4, up to 1080p) into the mix's
+- **YouTube videos** play muted in the preview, alongside the song. The computer downloads the video (MP4, up to 1080p) into the mix's
   `clips` folder when it builds the mixtape, saves the project or puts song info into a saved mix. Packs carry the
   link until it's downloaded. If a download fails, the build carries on and Lazy Mixtape Maker picks that song's
   visual; the link stays in the session so the next build tries again.

@@ -1,3 +1,18 @@
+## Lazy Mixtape Maker Playlist Helper 0.6.9
+
+**What each song's video uses, at a glance, and previews that always play with the song**
+
+- **A line under each song** in the list (both apps) says what its video uses: "Own video", "YouTube clip", "External
+  video" (your own clip, or a video other than the song's own), or the name of the visual. Songs left on "Let Lazy
+  Mixtape Maker choose" have no line.
+- **The visual preview and the song go together** in the ✎ box (both apps). Picking a visual starts the song with it;
+  changing the visual while the song plays keeps the song going with the new one; **■ Stop the song** stops both, and so
+  does the end of the song. Until the song plays, the visual shows a still frame instead of moving to a stand-in
+  beat. If the song can't play in the preview (for example a song that's only on the computer, opened on the phone),
+  the visual stays still.
+- A music video's own picture plays with its sound from the start; clips, YouTube videos and Jaguar loops pause with
+  the song.
+
 ## Lazy Mixtape Maker Playlist Helper 0.6.8
 
 **The phone keeps working in the background, and the computer never swaps your phone's list for an older one**

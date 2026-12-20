@@ -343,6 +343,7 @@ body.drag-on { overscroll-behavior: none; }
 .vis-stage.has-msg-full .vis-card { display: none; }
 #visPlay.on { border-color: var(--pink); color: var(--pink); }
 .track .sub .vis { color: var(--purple); }
+.track .vis-line { color: var(--purple); font-size: 12px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* The phone's progress popup: the whole job's progress, the step it's on, and the song or file it's busy with. */
 .prog-dlg { width: min(420px, 92vw); }

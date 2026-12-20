@@ -276,6 +276,15 @@
     return sh ? sh.name : 'A visual from Lazy Mixtape Maker';
   }
 
+  // The short line under a song in the list: what its video shows.
+  function rowLabel(t, lib) {
+    if (!t || !t.visual) return '';
+    if (t.visual === '@video') return 'Own video';
+    if (t.visual === '@clip') return t.clip && t.clip.youtube ? 'YouTube clip' : 'External video';
+    const sh = lib && lib.get(t.visual);
+    return sh ? sh.name : t.visual;
+  }
+
   return { ID, KINDS, BACKUP_EXT, CLIP_EXTS, MEDIA_MAX_B64, validId, isBuiltinId, family, cleanShader, cleanFiles, mediaInputs,
-    parseBackup, makeBackup, builtins, baseName, label, canPreview, library, embedFor, describe, youtubeId, youtubeClip, clipYoutubeId, needsDownload };
+    parseBackup, makeBackup, builtins, baseName, label, canPreview, library, embedFor, describe, rowLabel, youtubeId, youtubeClip, clipYoutubeId, needsDownload };
 });

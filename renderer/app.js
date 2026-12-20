@@ -944,7 +944,7 @@
 
   function visualText(t) {
     if (!t.visual) return '';
-    return '✦ ' + V.describe(t, vis.lib || V.library([], state.shaders, {}));
+    return V.rowLabel(t, vis.lib || V.library([], state.shaders, {}));
   }
 
   function isVideoSong(t) {
@@ -1011,7 +1011,73 @@
     v.muted = true;
     if (vis.view) vis.view.setAnalyser(null);
     if (vis.milk) vis.milk.setAnalyser(null);
+    runVisual(false);
   }
+
+  // The visual and the song always go together: the visual shows a still frame until the song plays, moves while it
+  // plays, and stops when it stops. vis.kind says what's on the stage.
+  function runVisual(on) {
+    const k = vis.kind;
+    if (k === 'shader' && vis.view) {
+      if (on) {
+        vis.view.setAnalyser(vis.analyser || null);
+        vis.view.start();
+      } else vis.view.stop();
+    } else if (k === 'milk' && vis.milk) {
+      if (on) {
+        vis.milk.setAnalyser(vis.analyser || null);
+        vis.milk.start();
+      } else vis.milk.stop();
+    } else if (k === 'video' || k === 'own') {
+      const v = $('visVideo');
+      if (on) v.play().catch(() => {});
+      else v.pause();
+    } else if (k === 'frame') {
+      const f = $('visFrame');
+      if (f.contentWindow) f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: on ? 'playVideo' : 'pauseVideo', args: [] }), '*');
+    } else if (k === 'gif' && vis.gif) {
+      $('visStill').src = on ? `${vis.gif}${vis.gif.includes('?') ? '&' : '?'}t=${Date.now()}` : (vis.gifStill || vis.gif);
+    }
+  }
+
+  // A paused visual still shows something: the first frame.
+  function stillFrame(tok) {
+    if (vis.playing) return;
+    if (vis.kind === 'shader' && vis.view) {
+      vis.view.start();
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (tok === vis.token && !vis.playing && vis.view) vis.view.stop();
+      }));
+    } else if (vis.kind === 'milk' && vis.milk) {
+      // MilkDrop needs a moment to draw anything
+      setTimeout(() => {
+        if (tok === vis.token && !vis.playing && vis.milk) vis.milk.stop();
+      }, 700);
+    } else if (vis.kind === 'video' || vis.kind === 'own') {
+      const v = $('visVideo');
+      v.addEventListener('loadeddata', () => {
+        if (tok === vis.token && !vis.playing) v.currentTime = Math.min(0.5, (v.duration || 1) / 4);
+      }, { once: true });
+    } else if (vis.kind === 'gif' && vis.gif) {
+      const im = new Image();
+      im.onload = () => {
+        if (tok !== vis.token) return;
+        try {
+          const c = document.createElement('canvas');
+          c.width = im.naturalWidth;
+          c.height = im.naturalHeight;
+          c.getContext('2d').drawImage(im, 0, 0);
+          vis.gifStill = c.toDataURL('image/png');
+          if (!vis.playing) $('visStill').src = vis.gifStill;
+        } catch (e) {
+          // a picture from elsewhere can't be copied: it just loops
+        }
+      };
+      im.src = vis.gif;
+    }
+  }
+
+  const STILL_NOTE = 'It moves only with the song: press ▶ Play the song with it.';
 
   // Where a picture or clip a visual uses can be seen (the computer's Lazy Mixtape Maker folder, or what a
   // backup, pack or session brought along).
@@ -1049,6 +1115,31 @@
   }
 
   async function showVisual() {
+    vis.kind = '';
+    vis.gif = '';
+    vis.gifStill = '';
+    vis.open = true;
+    const tok = vis.token + 1;
+    await showVisualNow();
+    if (tok !== vis.token) return;
+    $('visPlay').disabled = !vis.kind;
+    if (!vis.kind) {
+      if (vis.playing) stopSong();   // nothing here moves, so the song doesn't play on its own either
+      return;
+    }
+    const songIsVideo = !!vis.playing && vis.songEl === $('visVideo');
+    if (vis.playing && (vis.kind === 'own') !== songIsVideo) {
+      // the song's own video carries the sound itself: start the song again in the right player
+      stopSong();
+      await startSong();
+    } else if (vis.playing) runVisual(true);
+    else {
+      stillFrame(tok);
+      if (!$('visNote').textContent.includes(STILL_NOTE)) $('visNote').textContent = `${$('visNote').textContent} ${STILL_NOTE}`.trim();
+    }
+  }
+
+  async function showVisualNow() {
     const t = state.tracks[info.index];
     if (!t) return;
     const tok = ++vis.token;
@@ -1068,11 +1159,12 @@
         v.muted = true;
         v.loop = true;
         v.src = url;
-        v.play().catch(() => {});
+        vis.kind = 'video';
         stageMode('video', '');
       } else {
         const id = V.clipYoutubeId(ytClip);
-        $('visFrame').src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&mute=1&loop=1&playlist=${id}&controls=0&playsinline=1&rel=0&modestbranding=1`;
+        $('visFrame').src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=0&mute=1&loop=1&playlist=${id}&controls=0&playsinline=1&rel=0&modestbranding=1&enablejsapi=1`;
+        vis.kind = 'frame';
         stageMode('frame', '');
       }
       $('visNote').textContent = isDesktop
@@ -1107,9 +1199,9 @@
       }
       const v = $('visVideo');
       v.muted = true;
-      v.loop = true;
+      v.loop = c === '@clip';
       v.src = url;
-      v.play().catch(() => {});
+      vis.kind = c === '@clip' ? 'video' : 'own';
       stageMode('video', '');
       v.onerror = () => {
         if (tok === vis.token) stageMode('', "This video can't be played in the preview, but Lazy Mixtape Maker can still use it.");
@@ -1138,6 +1230,10 @@
       if (tok !== vis.token) return;
       if (url) {
         $('visStill').src = url;
+        if (loop) {
+          vis.kind = 'gif';
+          vis.gif = url;
+        }
         stageMode('still', '');
         $('visNote').textContent = loop
           ? "A short loop of this effect, recorded from Lazy Mixtape Maker's own Jaguar engine playing a test beat. In the mix it follows the song."
@@ -1165,9 +1261,8 @@
         return;
       }
       $('visMsg').textContent = '';
-      if (vis.audio && vis.analyser) vis.milk.setAnalyser(vis.analyser);
-      $('visNote').textContent = "A close copy of how Lazy Mixtape Maker draws this preset (it uses a different MilkDrop engine, so details can differ). "
-        + (vis.playing ? 'Moving to the song.' : 'Moving to a stand-in beat. Play the song to see it move to the music.');
+      vis.kind = 'milk';
+      $('visNote').textContent = "A close copy of how Lazy Mixtape Maker draws this preset (it uses a different MilkDrop engine, so details can differ).";
       return;
     }
     if (!V.canPreview(sh)) {
@@ -1187,14 +1282,13 @@
       return;
     }
     stageMode('shader', '');
-    vis.view.start();
-    if (vis.audio && vis.ctx) vis.view.setAnalyser(vis.analyser);
+    vis.kind = 'shader';
     setTimeout(() => {
       if (tok !== vis.token || !vis.view) return;
       const lost = vis.view.missingMedia();
       if (lost.length) $('visMsg').textContent = `Couldn't find ${lost.join(', ')} for the preview, so ${lost.length === 1 ? 'it shows' : 'they show'} as noise here.`;
     }, 1500);
-    $('visNote').textContent = vis.playing ? 'Moving to the song.' : 'Moving to a stand-in beat. Play the song to see it move to the music.';
+    $('visNote').textContent = vis.playing ? 'Moving to the song.' : '';
   }
 
   function showCard(t) {
@@ -1234,8 +1328,12 @@
         $('visYtUrl').value = vis.clip.youtube;
         vis.choice = '@clip';
         await showVisual();
+        await playAlong();
         return;
       }
+      if (vis.playing) stopSong();
+      vis.kind = '';
+      $('visPlay').disabled = true;
       vis.token++;
       stopStage();
       $('visClip').classList.add('hidden');
@@ -1257,6 +1355,7 @@
       fillVisualSelect(t);
     }
     await showVisual();
+    await playAlong();
   }));
   // A YouTube video as the song's visual: kept as its link; the computer downloads it when it makes the mix.
   $('visYtUse').addEventListener('click', () => guard(async () => {
@@ -1277,6 +1376,7 @@
     vis.choice = '@clip';
     fillVisualSelect(t);
     await showVisual();
+    await playAlong();
   }));
   $('visYtUrl').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -1291,32 +1391,37 @@
     vis.choice = '@clip';
     fillVisualSelect(state.tracks[info.index]);
     await showVisual();
+    await playAlong();
   }));
-  $('visPlay').addEventListener('click', (e) => guard(async () => {
-    if (vis.playing) {
-      stopSong();
-      if (vis.choice && !vis.choice.startsWith('@')) $('visNote').textContent = 'Moving to a stand-in beat. Play the song to see it move to the music.';
-      return;
-    }
+  // Plays the song in the box, with the visual moving to it.
+  async function startSong() {
     const t = state.tracks[info.index];
+    if (!t) return;
     stopPreview();
+    const note = $('visNote').textContent.replace(STILL_NOTE, '').trim();
     $('visNote').textContent = 'Getting the song…';
+    let failed = '';
     const url = await songMedia(t).catch((err) => {
-      $('visNote').textContent = err.message || String(err);
+      failed = err.message || String(err);
       return null;
     });
+    if (!vis.open || !vis.kind) {
+      // the box was closed, or there's nothing to move, while the song was fetched
+      if ($('visNote').textContent === 'Getting the song…') $('visNote').textContent = note;
+      return;
+    }
     if (!url) {
-      if (!$('visNote').textContent || $('visNote').textContent === 'Getting the song…') {
-        $('visNote').textContent = "This song can't play inside the preview (YouTube's own player can't be listened to), so the visual moves to a stand-in beat.";
-      }
+      $('visNote').textContent = `${failed || "This song can't play inside the preview (YouTube's own player can't be listened to)."} The visual stays still, since it only moves with the song.`;
       return;
     }
     if (!vis.ctx) vis.ctx = new (window.AudioContext || window.webkitAudioContext)();
     if (vis.ctx.state === 'suspended') await vis.ctx.resume();
     let el2;
-    if (vis.choice === '@video') {
+    if (vis.kind === 'own') {
       el2 = $('visVideo');
       el2.muted = false;
+      el2.loop = false;
+      el2.currentTime = 0;   // the still frame was a moment in; the song starts at its start
     } else {
       el2 = new Audio();
       el2.crossOrigin = 'anonymous';
@@ -1326,24 +1431,46 @@
       vis.analyser = vis.ctx.createAnalyser();
       src.connect(vis.analyser);
       vis.analyser.connect(vis.ctx.destination);
-      if (vis.view && vis.view.running) vis.view.setAnalyser(vis.analyser);
-      if (vis.milk && vis.milk.running) vis.milk.setAnalyser(vis.analyser);
     }
+    vis.songEl = el2;
     el2.addEventListener('error', () => {
-      if (vis.playing && el2 === vis.audio) {
+      if (vis.playing && el2 === vis.songEl) {
         stopSong();
-        $('visNote').textContent = "This song's file can't be played in the preview, but Lazy Mixtape Maker can still use it.";
+        $('visNote').textContent = "This song's file can't be played in the preview, but Lazy Mixtape Maker can still use it. The visual stays still, since it only moves with the song.";
+      }
+    }, { once: true });
+    // when the song ends, the visual stops with it
+    el2.addEventListener('ended', () => {
+      if (vis.playing && el2 === vis.songEl) {
+        stopSong();
+        $('visNote').textContent = `The song ended. ${STILL_NOTE}`;
       }
     }, { once: true });
     await el2.play().catch(() => {});
     vis.playing = true;
+    runVisual(true);
     $('visPlay').classList.add('on');
     $('visPlay').textContent = '■ Stop the song';
-    $('visNote').textContent = vis.choice && !vis.choice.startsWith('@') && ((vis.view && vis.view.running) || (vis.milk && vis.milk.running)) ? 'Moving to the song.' : '';
+    $('visNote').textContent = vis.kind === 'shader' || vis.kind === 'milk' ? 'Moving to the song.' : note;
+  }
+
+  // Picking a visual plays the song with it straight away (or keeps the song going with the new visual).
+  async function playAlong() {
+    if (!vis.playing && vis.kind) await startSong();
+  }
+
+  $('visPlay').addEventListener('click', (e) => guard(async () => {
+    if (vis.playing) {
+      stopSong();
+      if (vis.kind) $('visNote').textContent = STILL_NOTE;
+      return;
+    }
+    await startSong();
   }, e.currentTarget, 'play the song with its visual'));
   for (const id of ['infoTitle', 'infoArtist']) $(id).addEventListener('input', () => state.tracks[info.index] && showCard(state.tracks[info.index]));
 
   function closeVisual() {
+    vis.open = false;
     vis.token++;
     stopSong();
     stopStage();
@@ -1490,10 +1617,11 @@
       const isVid = t.kind === 'video' || N.isVideo(t.path || t.filename || '');
       info.append(el('div', 'title', t.title || t.filename || '(no title)'),
         el('div', 'sub', [N.cleanArtist(t.artist) || t.filename || '', isVid ? 'video' : '', t.noVocals ? 'no vocals' : ''].filter(Boolean).join(' · ')));
+      // what the song's video shows, on its own line
       if (t.visual) {
-        const sub = info.lastChild;
-        if (sub.textContent) sub.append(' · ');
-        sub.append(el('span', 'vis', visualText(t)));
+        const line = el('div', 'vis-line', visualText(t));
+        line.title = `In the video: ${V.describe(t, vis.lib || V.library([], state.shaders, {}))}`;
+        info.append(line);
       }
       const edit = el('button', 'edit' + (S.hasInfo(t) || t.visual ? ' on' : ''), '✎');
       edit.title = 'Song info and video visual: cover, title, artist, remove vocals, what shows in the video';

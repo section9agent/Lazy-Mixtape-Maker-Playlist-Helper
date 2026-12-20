@@ -294,3 +294,13 @@ test('the window can only open files it was given an address for, with byte rang
   assert.strictEqual(media.respond(req(url, 'bytes=5000-')).status, 416);
   assert.strictEqual(media.respond(req('helpermedia://f/0123456789abcdef01234567/x.mp4')).status, 404);
 });
+
+test('the line under a song says what its video uses', () => {
+  const V = require('../shared/visuals');
+  const lib = V.library([], {}, {});
+  assert.strictEqual(V.rowLabel({ visual: '@video' }, lib), 'Own video');
+  assert.strictEqual(V.rowLabel({ visual: '@clip', clip: { youtube: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ', filename: 'x.mp4' } }, lib), 'YouTube clip');
+  assert.strictEqual(V.rowLabel({ visual: '@clip', clip: { filename: 'my clip.mp4', size: 3 } }, lib), 'External video');
+  assert.strictEqual(V.rowLabel({ visual: 'builtin:plasma' }, lib), 'Plasma Waves');
+  assert.strictEqual(V.rowLabel({}, lib), '');
+});
