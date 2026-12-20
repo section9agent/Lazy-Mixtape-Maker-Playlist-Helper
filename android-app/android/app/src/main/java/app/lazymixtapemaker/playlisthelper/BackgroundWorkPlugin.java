@@ -42,8 +42,8 @@ public class BackgroundWorkPlugin extends Plugin {
 
     @PluginMethod
     public void update(PluginCall call) {
-        if (call.hasOption("title")) WorkNotes.title = call.getString("title", WorkNotes.title);
-        if (call.hasOption("text")) WorkNotes.text = call.getString("text", WorkNotes.text);
+        WorkNotes.title = call.getString("title", WorkNotes.title);
+        WorkNotes.text = call.getString("text", WorkNotes.text);
         WorkNotes.progress = call.getInt("progress", 0);
         WorkNotes.max = call.getInt("max", 0);
         WorkNotes.update(getContext());
