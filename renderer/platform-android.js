@@ -15,6 +15,92 @@
   const Pr = window.HelperProblems;
   // A progress reporter that does nothing, for callers that don't show one.
   const NO_PROGRESS = { step() {}, set() {}, done() {} };
+
+  // ---------- keeping going in the background ----------
+  // While a job runs (adding songs, copying them, saving or opening a pack, reading a playlist) the app tells
+  // Android it's busy, so it keeps going when you switch apps or the screen goes off, with a progress notification.
+  // When the job ends while you're away, or after more than a few seconds, a notification says how it went.
+  const Bg = (() => {
+    const N = P.BackgroundWork || null;
+    const ASKED = 'lmmh-notify-asked';
+    const LONG = 8000;
+    const jobs = new Set();
+    const waiters = [];
+    let running = 0;
+    let visible = true;
+    if (P.App && P.App.addListener) {
+      try {
+        P.App.addListener('appStateChange', (st) => {
+          visible = !!(st && st.isActive);
+          if (visible) waiters.splice(0).forEach((r) => r());
+          else for (const j of jobs) j.away = true;
+        });
+      } catch (e) { /* no app events: notifications go by time only */ }
+    }
+    const quiet = (p) => (p && p.catch ? p.catch(() => {}) : p);
+    // Android 13 and later ask before an app can show notifications: asked once, the first time a job starts.
+    function askOnce() {
+      if (!N || localStorage.getItem(ASKED)) return;
+      localStorage.setItem(ASKED, '1');
+      quiet((async () => {
+        const r = await N.checkNotify();
+        if (!r || !r.granted) await N.askNotify();
+      })());
+    }
+    function hold() {
+      if (running++ === 0) return true;
+      return false;
+    }
+    function letGo() {
+      running = Math.max(0, running - 1);
+      if (!running && N) quiet(N.stop());
+    }
+    return {
+      available: !!N,
+      isVisible: () => visible,
+      whenVisible: () => (visible ? Promise.resolve() : new Promise((r) => waiters.push(r))),
+      others: (job) => [...jobs].filter((j) => j !== job).length,
+      begin(title, text = '') {
+        const job = { title, started: Date.now(), away: false, told: false, held: true, last: 0 };
+        jobs.add(job);
+        hold();
+        if (N) {
+          askOnce();
+          quiet(N.start({ title, text }));
+        }
+        return job;
+      },
+      // pct 0 to 100 (or null while there's no count yet)
+      progress(job, pct, text) {
+        if (!N || !job || !job.held) return;
+        const now = Date.now();
+        if (now - job.last < 700 && pct !== 100) return;
+        job.last = now;
+        quiet(N.update({ title: job.title, text: text || '', progress: pct == null ? 0 : Math.round(pct), max: pct == null ? 0 : 100 }));
+      },
+      // Says how it went now (the job carries on, or waits for you, without the "working" notification).
+      tell(job, title, text, problem = false) {
+        if (!job) return;
+        job.told = true;
+        if (N) quiet(N.finished({ title, text, problem }));
+      },
+      pause(job) {
+        if (!job || !job.held) return;
+        job.held = false;
+        letGo();
+      },
+      end(job, title, text, problem = false, force = false) {
+        if (!job || !jobs.has(job)) return;
+        jobs.delete(job);
+        const away = job.away || !visible;
+        if (N && !job.told && (force || away || Date.now() - job.started > LONG)) quiet(N.finished({ title, text, problem }));
+        if (job.held) {
+          job.held = false;
+          letGo();
+        }
+      },
+    };
+  })();
   // The song files picked (or opened in a pack) in this run of the app. Each also gets a kept copy; see
   // "songs kept on the phone" below.
   const picked = new Map();
@@ -315,11 +401,14 @@
   async function runKeepQueue() {
     keeping = true;
     let lastNote = 0;
+    const job = Bg.begin('Copying songs into the app', 'So they keep playing after you switch apps');
+    const failedNames = [];
     while (keepQueue.length) {
       while (keepPaused) await new Promise((r) => setTimeout(r, 300));
       if (!keepQueue.length) break;
       keepNow = keepQueue[0].name;
       if (keepWatch) keepWatch(keepDone, keepTotal, keepNow);
+      if (!Bg.others(job)) Bg.progress(job, (keepDone / Math.max(keepTotal, 1)) * 100, `Copying song ${keepDone + 1} of ${keepTotal}: ${keepNow}`);
       const { key, file, name } = keepQueue.shift();
       const path = keptName(key, name);
       try {
@@ -337,6 +426,7 @@
         const kind = String(key).startsWith('clip') ? 'video clip' : 'song';
         note(`Couldn't keep a copy of the ${kind} "${name || 'with no name'}" (a local file on the phone): ${String(Pr.plain(e, 'phone')).replace(/\.$/, '')}. It plays only until the app is closed, and may be left out of the pack. ${/space/.test(Pr.plain(e, 'phone')) ? 'Free some space, then add it again.' : 'Add it again from the phone, or take it off the list.'}`, 'err');
         keepSkipped = true;
+        failedNames.push(name || 'a file with no name');
       }
       keepDone++;
       if (keepTotal > 3 && (Date.now() - lastNote > 4000 || !keepQueue.length)) {
@@ -347,7 +437,15 @@
       }
     }
     keepNow = '';
+    const copied = keepDone - failedNames.length;
     if (keepWatch) keepWatch(keepDone, keepTotal, '');
+    // Its own notification only when the copying went on by itself ("Keep working", or after adding songs).
+    if (Bg.others(job)) job.told = true;   // the job that's waiting on the copies says how it went
+    Bg.end(job, failedNames.length ? `${failedNames.length} song file${failedNames.length === 1 ? " couldn't" : "s couldn't"} be copied` : 'Songs copied into the app',
+      failedNames.length
+        ? `Couldn't copy ${failedNames.slice(0, 3).map((n) => `"${n}" (a local file on the phone)`).join(', ')}${failedNames.length > 3 ? ` and ${failedNames.length - 3} more` : ''}. Open the app to see why and what to do.${copied ? ` ${copied} other${copied === 1 ? '' : 's'} copied fine.` : ''}`
+        : `${copied} song file${copied === 1 ? ' is' : 's are'} copied, so ${copied === 1 ? 'it keeps' : 'they keep'} playing after you switch apps.`,
+      failedNames.length > 0);
     keepTotal = 0;
     keepDone = 0;
     keepSkipped = false;
@@ -643,6 +741,12 @@
     }
     prog.step(4);
     prog.done();
+    if (!Bg.isVisible()) {
+      // Android only opens the share menu over the app itself, so it waits until you come back.
+      Bg.tell(prog.bg, 'Pack saved', `"${name}" is saved in Documents/LMM Playlist Helper with ${res.packed} song file${res.packed === 1 ? '' : 's'}.${(res.unreadable || []).length ? ` ${res.unreadable.length} song${res.unreadable.length === 1 ? " couldn't be read and was" : "s couldn't be read and were"} left out: open the app to see which.` : ''} Tap to open the app and send it on.`, (res.unreadable || []).length > 0);
+      Bg.pause(prog.bg);
+      await Bg.whenVisible();
+    }
     try {
       await P.Share.share({ title: session.name, text: 'Lazy Mixtape Maker playlist helper song pack', files: [uri], dialogTitle: 'Send the songs and playlist to your computer' });
     } catch (e) {
@@ -848,6 +952,7 @@
     clipUrl,
     // Songs and music videos (Lazy Mixtape Maker reads MP4, MKV, MOV, WEBM, AVI and M4V too).
     pickFiles,
+    background: Bg,
     pickFolder: unsupported,
     pickOneFile: unsupported,
     matchDevice: unsupported,

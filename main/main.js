@@ -405,6 +405,13 @@ app.whenReady().then(() => {
     return { type: 'session', session: res.session };
   });
 
+  // One song from a pack, into the project's songs folder (a song the project file on this computer lacks).
+  handle('pack:extractSong', async ({ packFile, entry, projectFile, filename } = {}) => {
+    if (!packFile || !songPack.isPack(packFile)) throw new Error("That isn't a song pack");
+    if (!projectFile || !path.isAbsolute(projectFile) || !/\.lmm$/i.test(projectFile) || !fs.existsSync(projectFile)) throw new Error('The project file was not found');
+    return songPack.extractSong(packFile, String(entry || ''), path.join(path.dirname(projectFile), 'songs'), String(filename || ''));
+  });
+
   handle('build:start', async (session) => {
     if (building) throw new Error('A mixtape is already being built');
     const s = loadSettings();

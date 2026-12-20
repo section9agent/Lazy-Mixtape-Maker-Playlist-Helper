@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('helper', {
   findLmm: () => call('lmm:find'),
   openInLmm: (playlist) => call('lmm:open', playlist),
   openProject: (opts) => call('project:open', opts),
+  extractPackSong: (o) => call('pack:extractSong', o),
   saveProject: (p) => call('project:save', p),
   openProjectInLmm: (file) => call('lmm:openProject', file),
   applyInfoToMix: (session, dir) => call('mix:applyInfo', { session, dir }),

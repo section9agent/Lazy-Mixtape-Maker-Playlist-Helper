@@ -32,7 +32,11 @@
     return e;
   }
 
+  const recent = [];   // what was said during a job, for its "finished" notification
+  let said = 0;
   function log(msg, kind) {
+    recent.push({ msg: String(msg), kind: kind || '', n: said++ });
+    if (recent.length > 60) recent.shift();
     const line = el('div', kind || '', msg);
     $('log').appendChild(line);
     while ($('log').childNodes.length > 200) $('log').firstChild.remove();
@@ -42,15 +46,40 @@
   // doing: what the button does, for a problem the app didn't word itself ("save the pack").
   async function guard(fn, busyBtn, doing) {
     if (busyBtn) busyBtn.disabled = true;
+    const before = popup.bg;
+    const from = said;
+    let failed = false;
     try {
       return await fn();
     } catch (e) {
+      failed = true;
       popup.close();
       log(Pr.forLog(e, doing, isDesktop ? 'computer' : 'phone'), 'err');
       return undefined;
     } finally {
       if (busyBtn) busyBtn.disabled = false;
+      const job = popup.bg;
+      if (job && job !== before) {
+        popup.bg = null;
+        finishedNote(job, recent.filter((l) => l.n >= from), failed);
+      }
     }
+  }
+
+  // The phone's "finished" notification for a job: how it went, naming the song or file when something went wrong.
+  function finishedNote(job, said, failed) {
+    const B = H.background;
+    if (!B) return;
+    const lines = said.filter((l) => l.msg && !/^(Packing|Reading|Getting|Keeping the song files)/.test(l.msg));
+    const errs = lines.filter((l) => l.kind === 'err');
+    const good = lines.filter((l) => l.kind === 'good');
+    const done = job.doneTitle || `${job.title}: done`;
+    const short = (t) => (t.length > 400 ? `${t.slice(0, 397)}…` : t);
+    if (failed) B.end(job, `${job.title} stopped`, short(errs.length ? errs[errs.length - 1].msg : 'Open the app to see what happened.'), true, true);
+    else if (errs.length) {
+      const more = errs.length > 1 ? ` (and ${errs.length - 1} more problem${errs.length === 2 ? '' : 's'}: open the app to see them)` : '';
+      B.end(job, `${done}, with ${errs.length === 1 ? 'a problem' : 'problems'}`, short(errs[0].msg + more), true);
+    } else B.end(job, done, short((good[good.length - 1] || lines[lines.length - 1] || { msg: 'Open the app to carry on.' }).msg), false);
   }
 
   // ---------- the phone's progress popup ----------
@@ -70,6 +99,10 @@
       $('progBar').style.width = `${pct}%`;
       $('progPct').textContent = `${pct}%`;
       $('progStep').textContent = steps.length > 1 ? `Step ${at + 1} of ${steps.length}: ${steps[at] || ''}` : steps[0] || '';
+      if (popup.bg && H.background) {
+        const detail = $('progDetail').textContent;
+        H.background.progress(popup.bg, pct, `${$('progStep').textContent}${detail ? `\n${detail}` : ''}`);
+      }
     }
     function show() {
       timer = null;
@@ -77,9 +110,18 @@
     }
     return {
       // Starts a job. hideable: a "Keep working" button lets the rest go on in the background.
-      start(title, stepNames, { hideable = false } = {}) {
+      // done: the title of the "finished" notification ("Pack saved").
+      start(title, stepNames, { hideable = false, done = '' } = {}) {
         if (isDesktop) return { step() {}, set() {}, done() {} };
         job = {};
+        // The background part starts with the work itself, not while a file picker is open.
+        const ensureBg = () => {
+          if (H.background && !popup.bg && job === me) {
+            popup.bg = H.background.begin(title, stepNames[0] || '');
+            popup.bg.doneTitle = done;
+            handle.bg = popup.bg;
+          }
+        };
         steps = stepNames;
         at = 0;
         frac = 0;
@@ -94,6 +136,7 @@
         const me = job;
         const handle = {
           step(i) {
+            ensureBg();
             if (job !== me || i === at && frac) return;
             if (i !== at) {
               at = Math.max(0, Math.min(i, steps.length - 1));
@@ -105,6 +148,7 @@
           },
           // done of total in this step (total 0: no count yet), and the song or file being worked on
           set(done, total, detail) {
+            ensureBg();
             if (job !== me) return;
             const bar = $('progStepBar');
             bar.parentElement.classList.toggle('busy', !total);
@@ -114,6 +158,7 @@
             draw();
           },
           done() {
+            ensureBg();
             if (job !== me) return;
             at = steps.length - 1;
             frac = 1;
@@ -260,41 +305,95 @@
   }
 
   // A session saved on the phone (or earlier here) that edits a project: find the project on this computer,
-  // then lay the planned list over what the project holds now.
+  // then lay the planned list over what the project holds now. The planned list wins (see shared/plannededit.js):
+  // nothing planned is dropped, and songs that aren't in the plan are only put back if you say so.
   async function openPlannedEdit(s, quiet) {
     const base = s.project.file.split(/[\\/]/).pop();
     let p = null;
     if (/[\\/]/.test(s.project.file)) p = await H.openProject({ file: s.project.file }).catch(() => null);
+    const pick = async (why) => {
+      if (why) log(why, 'err');
+      log(`This session changes the Lazy Mixtape Maker project "${base}". Show the helper where it is on this computer.`);
+      return H.openProject({ name: base });
+    };
     if (!p) {
       if (quiet) throw new Error('The project file was not found');
-      log(`This session changes the Lazy Mixtape Maker project "${base}". Show the helper where it is on this computer.`);
-      p = await H.openProject({ name: base });
-      if (!p) return;
+      p = await pick('');
+      if (!p) throw new Error(`The project "${base}" wasn't picked, so nothing was opened`);
     }
-    const now = new Map(p.tracks.map((t) => [t.uid, t]));
-    const planned = new Set(s.project.uids);
+    const PE = window.HelperPlannedEdit;
+    let lay = PE.layOver(p, s.tracks, s.project.uids);
+    if (!quiet) {
+      // An old backup, or a project these songs mostly aren't in: say so before anything is laid over it.
+      for (let tries = 0; tries < 2; tries++) {
+        const fileName = String(p.file).split(/[\\/]/).pop();
+        const isBackup = /\.backup-[\dT-]+\.lmm$/i.test(fileName);
+        if (!isBackup && !lay.looksDifferent) break;
+        const why = isBackup
+          ? `"${fileName}" is a backup the helper made before an earlier save, not the project itself.`
+          : `Only ${lay.byId} of the ${lay.plannedLmm} project songs in this list are in "${fileName}" as they were when the list was made, so it looks like an older copy of the project or a different one.`;
+        if (confirm(`${why}\n\nUse it anyway? Your list stays as it is either way: songs the file doesn't have are added from the pack, and nothing you removed comes back.\n\nOK uses this file. Cancel lets you pick another one.`)) break;
+        const again = await pick(`${why} Pick the project you want these changes saved into.`);
+        if (!again) throw new Error('No project was picked, so nothing was opened. The list on screen is still the one from before');
+        p = again;
+        lay = PE.layOver(p, s.tracks, s.project.uids);
+      }
+    }
     const tracks = [];
-    let gone = 0;
-    for (const t of s.tracks) {
-      if (t.source !== 'lmm') tracks.push({ ...t });
-      else if (now.has(t.uid)) {
+    const missing = [];
+    let fromPack = 0;
+    for (const { plan: t, match } of lay.list) {
+      if (t.source !== 'lmm') {
+        tracks.push({ ...t });
+        continue;
+      }
+      if (match) {
         // the project as it is now, with the song info planned in the session on top
         const mine = t.infoEdited ? { infoEdited: true, title: t.title, artist: t.artist, cover: t.cover } : {};
         // the visual planned in the session (on the phone, say) wins over the project's
-        const was = now.get(t.uid);
         mine.visual = t.visual || '';
         mine.clip = t.visual === '@clip' ? t.clip : undefined;
-        if (!t.visual && s.keepProjectVisuals) Object.assign(mine, { visual: was.visual, clip: was.clip });
-        const noVocals = s.keepProjectVocals ? !!now.get(t.uid).noVocals : !!t.noVocals;
-        tracks.push(S.cleanTrack({ ...now.get(t.uid), ...mine, noVocals, id: t.id }));
-      } else gone++;
+        if (!t.visual && s.keepProjectVisuals) Object.assign(mine, { visual: match.visual, clip: match.clip });
+        const noVocals = s.keepProjectVocals ? !!match.noVocals : !!t.noVocals;
+        tracks.push(S.cleanTrack({ ...match, ...mine, noVocals, id: t.id }));
+        continue;
+      }
+      // Not in this project file: added as a new song, from the copy the pack carried when there is one.
+      let got = null;
+      if (t.packRef && H.extractPackSong) got = await H.extractPackSong({ ...t.packRef, projectFile: p.file, filename: t.filename }).catch(() => null);
+      const info = { title: t.title, artist: t.artist, album: t.album, duration: t.duration, infoEdited: true, cover: t.cover, noVocals: t.noVocals, visual: t.visual, clip: t.clip };
+      if (got) {
+        fromPack++;
+        tracks.push(S.cleanTrack({ ...info, id: t.id, source: 'local', path: got.path, filename: got.filename, size: got.size, fromPack: true }));
+      } else {
+        missing.push(t);
+        tracks.push(S.cleanTrack({ ...info, id: t.id, source: 'device', filename: t.filename || `${t.artist ? `${t.artist} - ` : ''}${t.title || 'song'}` }));
+      }
     }
-    const newer = p.tracks.filter((t) => !planned.has(t.uid));
-    for (const t of newer) tracks.push(S.cleanTrack({ ...t, id: S.newId() }));
+    let putBack = [];
+    if (lay.notInPlan.length) {
+      if (quiet) putBack = lay.notInPlan;   // this computer's own unsaved list: songs added in the project since
+      else {
+        const names = lay.notInPlan.slice(0, 8).map((t) => `"${[t.artist, t.title].filter(Boolean).join(' - ') || t.filename}"`).join(', ');
+        const n = lay.notInPlan.length;
+        if (confirm(`"${p.name}" on this computer has ${n} song${n === 1 ? '' : 's'} that ${n === 1 ? "isn't" : "aren't"} in the list you opened: ${names}${n > 8 ? `, and ${n - 8} more` : ''}.\n\nThey were either added here after the list was made, or taken out where the list was made. Put them back at the end of the list?\n\nCancel leaves them out (your list wins).`)) putBack = lay.notInPlan;
+      }
+    }
+    for (const t of putBack) tracks.push(S.cleanTrack({ ...t, id: S.newId() }));
     enterProject(p, tracks, s.covers, s.shaders);
-    if (gone) log(`${gone} song${gone === 1 ? ' is' : 's are'} no longer in the project, so ${gone === 1 ? 'it was' : 'they were'} left out.`, 'err');
-    if (newer.length) log(`${newer.length} song${newer.length === 1 ? ' was' : 's were'} added to the project after this session was made. ${newer.length === 1 ? 'It is' : 'They are'} at the end of the list.`);
-    if (!quiet) log(`Opened the planned changes to "${p.name}". Check the list, then press "Save to project".`, 'good');
+    if (missing.length) {
+      missing.forEach((t) => { state.status[t.id] = { cls: 'bad', text: 'not found' }; });
+      renderTracks();
+    }
+    if (quiet) return;
+    log(`Opened the planned changes to "${p.name}" (${p.file}).`, 'good');
+    if (lay.byOther) log(`${lay.byOther} song${lay.byOther === 1 ? " wasn't" : "s weren't"} in this project file under ${lay.byOther === 1 ? 'its' : 'their'} own track id, so ${lay.byOther === 1 ? 'it was' : 'they were'} matched by song and name instead.`);
+    if (fromPack) log(`${fromPack} song${fromPack === 1 ? " isn't" : "s aren't"} in this project file, so ${fromPack === 1 ? "it's" : "they're"} added from the pack (into the project's songs folder) when you save.`);
+    if (missing.length) log(`Not in this project file and not in the pack, so ${missing.length === 1 ? 'its file is' : 'their files are'} needed: ${missing.slice(0, 8).map((t) => Pr.songText({ ...t, source: 'device' }, 'phone')).join('; ')}${missing.length > 8 ? '; …' : ''}. They stay in your list marked "not found": use "Find phone songs", or remove them.`, 'err');
+    if (lay.removed.length) log(`${lay.removed.length} song${lay.removed.length === 1 ? '' : 's'} you took out stay${lay.removed.length === 1 ? 's' : ''} out.`);
+    if (putBack.length) log(`${putBack.length} song${putBack.length === 1 ? '' : 's'} from the project on this computer put back at the end of the list, as you asked.`);
+    else if (lay.notInPlan.length) log(`${lay.notInPlan.length} song${lay.notInPlan.length === 1 ? '' : 's'} in the project on this computer but not in your list left out.`);
+    log('Check the list, then press "Save to project". The project is backed up beside itself before it changes, and the pack you opened is never changed.');
   }
 
   $('btnCloseProject').addEventListener('click', () => {
@@ -368,6 +467,7 @@
     }
     const skipped = list.length - added;
     if (list.length > 1 || skipped) log(`Added ${added} song${added === 1 ? '' : 's'}${skipped ? `, ${skipped} already on the list` : ''}.`);
+    else if (added && !isDesktop) log(`Added "${[list[0].artist, list[0].title].filter(Boolean).join(' - ') || list[0].filename || 'the song'}".`);
     return added;
   }
 
@@ -424,7 +524,7 @@
     const btn = e.submitter || $('linkForm').querySelector('button');
     guard(async () => {
       log('Reading the link…');
-      const prog = popup.start('Reading the link', ['Reading the list', 'Finding the songs on YouTube Music']);
+      const prog = popup.start('Reading the link', ['Reading the list', 'Finding the songs on YouTube Music'], { done: 'Songs from the link added' });
       let r;
       try {
         r = await H.resolve(url, (m, k) => log(m, k), ...(isDesktop ? [] : [prog]));
@@ -442,7 +542,7 @@
   // ---------- my files ----------
   $('btnAddFiles').addEventListener('click', (e) => guard(async () => {
     if (isDesktop) return addTracks(await H.pickFiles());
-    const prog = popup.start('Adding songs from this phone', ['Reading the songs', 'Copying them into the app, so they keep playing after you switch apps'], { hideable: true });
+    const prog = popup.start('Adding songs from this phone', ['Reading the songs', 'Copying them into the app, so they keep playing after you switch apps'], { hideable: true, done: 'Songs added' });
     try {
       addTracks(await H.pickFiles(prog));
     } finally {
@@ -1599,7 +1699,7 @@
     let where;
     if (isDesktop) where = await H.saveSession(session(), (m, kind) => log(m, kind));
     else {
-      const prog = popup.start('Saving the pack', ['Checking every song file can be read', 'Packing the songs', 'Saving the pack on this phone', "Clearing the app's song copies", 'Opening the share menu']);
+      const prog = popup.start('Saving the pack', ['Checking every song file can be read', 'Packing the songs', 'Saving the pack on this phone', "Clearing the app's song copies", 'Opening the share menu'], { done: 'Pack saved' });
       try {
         where = await H.saveSession(session(), (m, kind) => log(m, kind), prog);
       } finally {
@@ -1638,7 +1738,7 @@
     let r;
     if (isDesktop) r = await H.openSession();
     else {
-      const prog = popup.start('Opening', ['Reading the file', 'Copying the songs into the app, so they keep playing after you switch apps'], { hideable: true });
+      const prog = popup.start('Opening a file', ['Reading the file', 'Copying the songs into the app, so they keep playing after you switch apps'], { hideable: true, done: 'File opened' });
       try {
         r = await H.openSession(prog);
       } finally {

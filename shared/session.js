@@ -130,6 +130,10 @@
       if (!out.uid) throw new Error(`"${out.title || 'A song'}" has no track id from the project`);
       // A pack from the desktop carries a copy of the project's file for this song, so the phone can play it.
       if (cleanPacked(t.packed)) out.packed = cleanPacked(t.packed);
+      // Opened from a pack on the computer: where that copy is, in case the project here lacks the song.
+      if (t.packRef && typeof t.packRef === 'object' && str(t.packRef.packFile) && /(^|\/)songs\/[^/]+$/.test(str(t.packRef.entry))) {
+        out.packRef = { packFile: str(t.packRef.packFile), entry: str(t.packRef.entry) };
+      }
     } else if (source === 'local') {
       out.path = str(t.path);
       out.filename = str(t.filename) || out.path.split(/[\\/]/).pop();

@@ -82,6 +82,17 @@ from YouTube Music or your files, take songs out, drag them into a new order, th
 On the phone, **Open session** reads a `.lmm` you copied there, lets you plan the same changes, and
 **Save pack** carries them to the computer. The desktop app asks where the project is, then you press **Save to project**.
 
+When the computer opens a pack (or session) planned on the phone, **the phone's list wins**:
+
+- Each song is found in the project file on the computer by its track, or, if that file is an older copy or a mix
+  made again in Lazy Mixtape Maker, by its song, file name, or artist and title.
+- A song the project file doesn't have is added from the pack, never dropped.
+- Songs you took out on the phone stay out. If the project on the computer has songs that aren't in your list, the
+  app names them and asks before putting them back.
+- If the project file looks like an older copy or a different project, or is one of the helper's backup files, the
+  app says so first and lets you pick another file.
+- Opening a pack never changes the pack. Nothing changes the project until you press **Save to project**.
+
 ## Song info and vocals
 
 Every song in the tracklist has a **✎** button, on both apps. It opens the same song info Lazy Mixtape Maker has:
@@ -212,6 +223,15 @@ say what went wrong in plain words and what to do about it. Before saving a pack
 read every song file. If the phone won't let it read one (the file was moved, renamed, edited or deleted after you
 added it, or it lives in a cloud app like Drive that took access back), the pack is saved without that song and the
 app names it, so you can add it again.
+
+### Working in the background (phone)
+
+A job on the phone keeps going when you switch to another app or the screen turns off. While it runs there's a
+notification with its progress. When it's done, a notification says how it went, or which song or file had a problem.
+You only get that if you left the app or the job took more than a few seconds. Tap it to go back to the app. The first
+time a job starts, Android 13 and later ask whether the app may show notifications. If you say no, jobs still keep
+going; you just won't see the notifications (you can turn them on later in Android's settings for the app). If a pack
+is saved while you're away, the share menu opens when you come back, since Android only opens it over the app itself.
 
 ## Duplicates
 

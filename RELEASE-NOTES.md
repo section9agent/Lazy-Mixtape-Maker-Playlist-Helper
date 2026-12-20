@@ -1,3 +1,23 @@
+## Lazy Mixtape Maker Playlist Helper 0.6.8
+
+**The phone keeps working in the background, and the computer never swaps your phone's list for an older one**
+
+- **Fixed: opening a phone pack on the computer could bring back an old version of the mix.** When the pack edits a
+  Lazy Mixtape Maker project, the computer lays your list over the project file it finds. If that file was an older
+  copy (or a mix made again in Lazy Mixtape Maker), the songs didn't line up: your songs were dropped as "no longer in
+  the project", and the file's own songs, including ones you'd taken out, were added back. Now your list wins. Songs
+  are also matched by song, file name and artist and title, songs the file lacks are added from the pack, nothing you
+  took out comes back unless you say so, and the app warns you (and lets you pick another file) when the project file
+  looks like an older copy or is a helper backup.
+- **Phone jobs keep running when you switch apps or the screen goes off**: adding and copying songs, saving and
+  opening packs, and reading YouTube or Spotify links. A notification shows the progress.
+- **A notification when a job is done**, saying how it went or naming the song or file that had a problem (and
+  whether it's a local file or a YouTube link). It only comes when you left the app or the job took more than a few
+  seconds. Android 13 and later ask once for permission to show notifications.
+- If a pack is saved while you're in another app, the notification says so, and the share menu opens when you come
+  back to the app.
+- Adding one song on the phone now says which song was added.
+
 ## Lazy Mixtape Maker Playlist Helper 0.6.7
 
 **Clearer problems, and a progress window on the phone**

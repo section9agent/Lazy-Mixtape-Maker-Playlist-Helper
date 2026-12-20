@@ -193,8 +193,12 @@ async function open(file, { dir, dirFor, clipsDirFor, onEvent } = {}) {
   const used = new Set();
   for (const t of session.tracks) {
     if (t.source === 'lmm' && t.packed) {
-      const { packed, ...rest } = t;   // the copy was for the phone; here the project has the song
-      tracks.push(rest);
+      // The copy was for the phone; here the project has the song. Where it sits in the pack is kept, in case the
+      // project file on this computer turns out not to have it (an older copy, say): then it's added from here.
+      const { packed, ...rest } = t;
+      const safe = Pack.safeSongEntry(packed);
+      const entry = safe && (byName.get(prefix + safe) || byName.get(safe));
+      tracks.push(entry ? { ...rest, packRef: { packFile: file, entry: entry.name } } : rest);
       continue;
     }
     if (t.source !== 'device' || !t.packed) {
@@ -586,4 +590,34 @@ function fromPacks(packFiles) {
   };
 }
 
-module.exports = { readEntries, open, save, isPack, songsDirFor, downloadsDir, findDownload, fromPacks, extractTo, unpackedList, UNPACKED_LIST, DOWNLOADS_DIR };
+// Takes one song out of a pack into `dir` (under a free name, or the same file if it's already there).
+async function extractSong(file, entryName, dir, wantName) {
+  const entries = readEntries(file);
+  const entry = entries.find((e) => e.name === entryName);
+  if (!entry || !/(^|\/)songs\/[^/]+$/.test(entry.name)) throw new Error("That song isn't in the pack");
+  const inPack = path.basename(entry.name);
+  const own = String(wantName || '').split(/[\\/]/).pop();
+  const ext = path.extname(own || inPack);
+  const stem = Names.safeName(path.basename(own || inPack.replace(/^\d+ - /, ''), ext), 150);
+  fs.mkdirSync(dir, { recursive: true });
+  for (let n = 1; n < 1000; n++) {
+    const cand = path.join(dir, `${stem}${n > 1 ? ` (${n})` : ''}${ext}`);
+    let st = null;
+    try {
+      st = fs.statSync(cand);
+    } catch (e) {
+      st = null;
+    }
+    if (st && !(st.isFile() && st.size === entry.usize)) continue;
+    if (!st) {
+      await extractTo(file, entry, cand);
+      const base = path.basename(cand);
+      const list = unpackedList(dir);
+      if (!list.includes(base)) fs.writeFileSync(path.join(dir, UNPACKED_LIST), JSON.stringify([...list, base]), 'utf8');
+    }
+    return { path: cand, filename: path.basename(cand), size: entry.usize };
+  }
+  throw new Error(`Couldn't find a free file name for "${stem}" in ${dir}`);
+}
+
+module.exports = { extractSong, readEntries, open, save, isPack, songsDirFor, downloadsDir, findDownload, fromPacks, extractTo, unpackedList, UNPACKED_LIST, DOWNLOADS_DIR };
