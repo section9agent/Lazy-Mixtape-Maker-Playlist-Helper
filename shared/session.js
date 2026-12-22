@@ -226,8 +226,25 @@
     return s;
   }
 
+  // Visuals imported in the helper (on the phone) that Lazy Mixtape Maker doesn't have yet: the computer adds them
+  // to its library when it opens the session or pack. Kept whole, with their pictures, as a mix embeds them.
+  function cleanNewShaders(list) {
+    const out = [];
+    const seen = new Set();
+    for (const d of Array.isArray(list) ? list : Object.values(list || {})) {
+      const c = Visuals.cleanShader(d);
+      if (!c || Visuals.isBuiltinId(c.id) || seen.has(c.id)) continue;
+      seen.add(c.id);
+      out.push(c);
+      if (out.length >= 300) break;
+    }
+    return out;
+  }
+
   function serialize(session) {
     const s = create(session.name, session.tracks, session.settings, session.app, session.project, session.covers, session.shaders);
+    const fresh = cleanNewShaders(session.newShaders);
+    if (fresh.length) s.newShaders = fresh;
     s.created = session.created || s.created;
     s.saved = new Date().toISOString();
     return JSON.stringify(s, null, 2);
@@ -245,6 +262,8 @@
     const s = create(doc.name, Array.isArray(doc.tracks) ? doc.tracks : [], doc.settings || {}, doc.app || {}, doc.project, doc.covers, doc.shaders);
     s.created = doc.created || s.created;
     if (doc.saved) s.saved = doc.saved;
+    const fresh = cleanNewShaders(doc.newShaders);
+    if (fresh.length) s.newShaders = fresh;
     // A project edit from before the vocals setting existed says nothing about vocals, so the project's own
     // setting stays. (Not saved with the session: it only matters while this one is open.)
     if (s.project && (doc.version || 0) < 3) Object.defineProperty(s, 'keepProjectVocals', { value: true });
@@ -252,5 +271,5 @@
     return s;
   }
 
-  return { FORMAT, VERSION, EXT, SOURCES, DEFAULT_SETTINGS, COVER_KEY, newId, cleanTrack, cleanProject, hasInfo, cleanCovers, cleanClip, cleanShaders, create, serialize, parse };
+  return { FORMAT, VERSION, EXT, SOURCES, DEFAULT_SETTINGS, COVER_KEY, newId, cleanTrack, cleanProject, hasInfo, cleanCovers, cleanClip, cleanShaders, cleanNewShaders, create, serialize, parse };
 });

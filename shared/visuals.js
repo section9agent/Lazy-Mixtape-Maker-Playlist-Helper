@@ -28,7 +28,7 @@
   // a picture or clip a visual reads: usually a plain file name, but Lazy Mixtape Maker also takes a full path
   const MEDIA_NAME = /^[^\u0000-\u001f]{1,400}$/;
   const MEDIA_MAX_B64 = Math.ceil((20 << 20) / 3) * 4;   // Lazy Mixtape Maker leaves files of 20 MB or more out of a mix
-  const CHANNEL = /^(noise|audio|keyboard|buffer:[ABCD]|(texture|video):[^\u0000-\u001f]{1,400})$/;
+  const CHANNEL = /^(noise|audio|keyboard|buffer:[ABCD]|(cube|volume):[ABCD]|volnoise:(grey|rgba)|cubetex:[^\u0000-\u001f]{0,400}|(texture|video):[^\u0000-\u001f]{1,400})$/;
   const BACKUP_EXT = '.lmmshaders';
   // the video clips Lazy Mixtape Maker takes as a song's visual (its "Choose clip" box)
   const CLIP_EXTS = ['.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v'];
@@ -90,12 +90,22 @@
       category: str(d.category, 80),
     };
     if (Array.isArray(d.passes)) {
-      for (const p of d.passes.slice(0, 6)) {
+      for (const p of d.passes.slice(0, 8)) {
         if (!isObj(p)) continue;
         const inputs = {};
         if (isObj(p.inputs)) for (const [c, k] of Object.entries(p.inputs)) if (/^[0-3]$/.test(c) && CHANNEL.test(str(k))) inputs[c] = str(k);
-        const type = ['common', 'buffer', 'image'].includes(p.type) ? p.type : 'image';
-        out.passes.push({ name: str(p.name, 40) || 'Image', type, code: str(p.code, 2_000_000), inputs });
+        const type = ['common', 'buffer', 'image', 'cubemap', 'volume'].includes(p.type) ? p.type : 'image';
+        const pass = { name: str(p.name, 40) || 'Image', type, code: str(p.code, 2_000_000), inputs };
+        // how each channel is read (filter, wrap, flipped), as Shadertoy set it
+        if (isObj(p.samplers)) {
+          const sm = {};
+          for (const [c, v] of Object.entries(p.samplers)) {
+            if (!/^[0-3]$/.test(c) || !isObj(v)) continue;
+            sm[c] = { filter: str(v.filter, 20), wrap: str(v.wrap, 20), vflip: v.vflip !== false };
+          }
+          if (Object.keys(sm).length) pass.samplers = sm;
+        }
+        out.passes.push(pass);
       }
     }
     const media = cleanFiles(d._media);

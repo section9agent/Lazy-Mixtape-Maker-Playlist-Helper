@@ -154,6 +154,23 @@ left on "Let Lazy Mixtape Maker choose" have no line.
 - Songs you leave on "Let Lazy Mixtape Maker choose" are still picked by Lazy Mixtape Maker, and may come out different
   once some songs in the mix have their own choice.
 
+## Importing visuals (Shaders tab)
+
+Both apps have a **Shaders** tab that imports visuals the same way Lazy Mixtape Maker's own import does:
+
+- a Shadertoy ZIP (the browser extension's "Export ZIP", with its pictures), Shadertoy JSON (one shader or a whole
+  profile export) or Shadertoy code (.glsl, .frag, .fs, .txt);
+- MilkDrop presets (.milk), or a ZIP with a preset and its textures;
+- or paste the code, JSON or preset into the box and press **Add**.
+
+Code that doesn't compile is turned away with the reason, and a visual Lazy Mixtape Maker already has isn't added
+twice.
+
+- **Computer:** imported visuals go straight into Lazy Mixtape Maker's visuals library (its data folder's `shaders`
+  folder, the same place its own import uses). Restart Lazy Mixtape Maker if it's open.
+- **Phone:** imported visuals can be picked for songs at once and ride along in the next **Save pack**. Opening that
+  pack in the desktop app adds them to Lazy Mixtape Maker's library, where every mix can use them.
+
 ## Phone to computer
 
 The phone app does everything the desktop app does except download and save into a mix: search, YouTube and

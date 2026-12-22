@@ -665,7 +665,9 @@
   async function sendToDesktop(session, say, progress) {
     keepPaused = true;
     try {
-      return await savePackNow(session, say, progress);
+      const fresh = await newShadersForPack().catch(() => []);
+      if (fresh.length && say) say(`The pack carries ${fresh.length} visual${fresh.length === 1 ? '' : 's'} you imported on this phone. The computer adds ${fresh.length === 1 ? 'it' : 'them'} to Lazy Mixtape Maker's library when it opens the pack.`);
+      return await savePackNow({ ...session, newShaders: fresh }, say, progress);
     } finally {
       keepPaused = false;
     }
@@ -880,6 +882,101 @@
     return visCache;
   }
 
+  // ---------- visuals imported on the phone (the Shaders tab) ----------
+  // Kept in the app's own storage until the computer has them: every pack the phone saves carries them, and the
+  // computer adds them to Lazy Mixtape Maker's library when it opens the pack.
+  const ShaderImp = window.HelperShaderImport;
+  const NEW_FILE = 'visuals/imported.json';
+  let newCache = null;
+  async function newStore() {
+    if (newCache) return newCache;
+    let txt = '';
+    try {
+      if (P.Filesystem) txt = String((await P.Filesystem.readFile({ path: NEW_FILE, directory: 'DATA', encoding: 'utf8' })).data || '');
+      else txt = localStorage.getItem('lmmh-imported-visuals') || '';
+    } catch (e) {
+      txt = '';
+    }
+    try {
+      newCache = txt ? S.cleanNewShaders(JSON.parse(txt).shaders) : [];
+    } catch (e) {
+      newCache = [];
+    }
+    return newCache;
+  }
+  async function saveNewStore(list) {
+    newCache = S.cleanNewShaders(list);
+    const out = JSON.stringify({ shaders: newCache });
+    if (P.Filesystem) await P.Filesystem.writeFile({ path: NEW_FILE, data: out, directory: 'DATA', encoding: 'utf8', recursive: true });
+    else localStorage.setItem('lmmh-imported-visuals', out);
+  }
+  // Picks files and reads the visuals in them, as Lazy Mixtape Maker would: { shaders, problems, missing }
+  async function shadersRead(progress) {
+    const files = await pick('.zip,.json,.milk,.glsl,.frag,.fs,.txt,application/zip,application/json,text/plain,*/*', true);
+    if (!files.length) return null;
+    const prog = progress || NO_PROGRESS;
+    prog.step(0);
+    const out = { shaders: [], problems: [], missing: [] };
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      prog.set(i, files.length, f.name);
+      try {
+        let got;
+        if (await Pack.isZip(f)) {
+          const entries = await Pack.readZip(f);
+          if (entries.reduce((n, e) => n + e.size, 0) > 512 * 1024 * 1024) throw new Error("it's too big to be a shader download (over 512 MB unpacked)");
+          const list = [];
+          for (const e of entries) list.push({ name: e.name, bytes: new Uint8Array(await e.blob.arrayBuffer()) });
+          got = ShaderImp.fromZip(f.name, list);
+        } else {
+          if (f.size > 64 * 1024 * 1024) throw new Error("it's too big to be a shader");
+          got = ShaderImp.fromFile(f.name, new Uint8Array(await f.arrayBuffer()));
+        }
+        out.shaders.push(...got.shaders);
+        out.problems.push(...got.problems);
+        out.missing.push(...(got.missing || []));
+      } catch (e) {
+        out.problems.push(`${f.name} (a file on this phone): ${Pr.plain(e, 'phone')}`);
+      }
+    }
+    prog.set(files.length, files.length, '');
+    return out;
+  }
+  // Keeps imported visuals; one Lazy Mixtape Maker (or this phone) already has isn't kept twice.
+  async function shadersAdd(list) {
+    const lmm = (await visualStore()).shaders;
+    const have = await newStore();
+    const out = [];
+    const keep = [...have];
+    for (const raw of list || []) {
+      const sh = V.cleanShader(raw);
+      if (!sh) continue;
+      const info = { id: sh.id, name: sh.name, kind: sh.kind };
+      const twin = [...lmm, ...keep].find((x) => x.id === sh.id || ShaderImp.sameCode(x, sh));
+      if (twin) {
+        out.push({ ...info, status: lmm.includes(twin) ? 'same' : 'there', as: twin.id });
+        continue;
+      }
+      keep.push(sh);
+      out.push({ ...info, status: 'added' });
+    }
+    await saveNewStore(keep);
+    return out;
+  }
+  async function shadersList() {
+    const lmm = new Set((await visualStore()).shaders.map((x) => x.id));
+    return { found: true, items: (await newStore()).map((x) => ({ id: x.id, name: x.name, kind: x.kind, from: 'phone', at: x.added, inLmm: lmm.has(x.id) })) };
+  }
+  async function shadersForget(id) {
+    await saveNewStore((await newStore()).filter((x) => x.id !== String(id || '')));
+    return true;
+  }
+  // The imported visuals a pack carries to the computer: the ones Lazy Mixtape Maker doesn't have yet.
+  async function newShadersForPack() {
+    const lmm = new Set((await visualStore()).shaders.map((x) => x.id));
+    return (await newStore()).filter((x) => !lmm.has(x.id));
+  }
+
   // Adds the visuals in a backup to the phone's list (a visual with the same id is replaced by the newer one).
   async function addVisuals(text) {
     const got = V.parseBackup(text);
@@ -946,8 +1043,16 @@
     applyInfoToMix: unsupported,
     visualsLibrary: async () => {
       const lib = await visualStore();
-      return { shaders: lib.shaders, media: lib.media, found: lib.shaders.length > 0, from: 'phone' };
+      // the visuals imported on this phone can be picked for songs straight away
+      const fresh = (await newStore()).filter((x) => !lib.shaders.some((y) => y.id === x.id));
+      const media = { ...lib.media };
+      for (const x of fresh) Object.assign(media, x._media || {});
+      return { shaders: [...lib.shaders, ...fresh], media, found: lib.shaders.length + fresh.length > 0, from: 'phone' };
     },
+    shadersRead,
+    shadersAdd,
+    shadersList,
+    shadersForget,
     pickClip,
     clipUrl,
     // Songs and music videos (Lazy Mixtape Maker reads MP4, MKV, MOV, WEBM, AVI and M4V too).

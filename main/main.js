@@ -25,6 +25,7 @@ const updates = require('./updates');
 const media = require('./media');
 const VisualsLib = require('./visuals');
 const Visuals = require('../shared/visuals');
+const ShaderImport = require('../shared/shaderimport');
 
 media.registerScheme(protocol);   // must happen before the app is ready
 
@@ -127,6 +128,58 @@ function shadersFor(tracks, known) {
   lib.reload();
   return lib.embed(ids, known && typeof known === 'object' ? known : {});
 }
+// Visuals you imported with the helper (here, or on the phone and brought in a pack): the list the Shaders tab shows.
+const importsFile = () => path.join(dataDir(), 'imported-shaders.json');
+function readImports() {
+  try {
+    const v = JSON.parse(fs.readFileSync(importsFile(), 'utf8'));
+    return Array.isArray(v) ? v : [];
+  } catch (e) {
+    return [];
+  }
+}
+function writeImports(list) {
+  fs.mkdirSync(dataDir(), { recursive: true });
+  fs.writeFileSync(importsFile(), JSON.stringify(list.slice(-500), null, 1), 'utf8');
+}
+// Adds visuals to Lazy Mixtape Maker's own library and to the helper's list. from: 'computer' | 'phone'
+function addToLmm(list, from) {
+  if (!list || !list.length) return [];
+  const lib = visuals();
+  const res = lib.addShaders(list);
+  const had = readImports();
+  const ids = new Set(had.map((x) => x.id));
+  for (const r of res) {
+    const id = r.as || r.id;
+    if (ids.has(id)) continue;
+    ids.add(id);
+    had.push({ id, name: r.name, kind: r.kind, from, at: new Date().toISOString(), status: r.status });
+  }
+  writeImports(had);
+  return res;
+}
+// The phone's imported visuals that came with a session or pack, into Lazy Mixtape Maker. Opening the songs never
+// fails because of them: a problem is said and the rest goes on.
+function phoneShadersNote(list) {
+  if (!list || !list.length) return '';
+  try {
+    return newShadersNote(addToLmm(list, 'phone'));
+  } catch (e) {
+    return `Couldn't add the ${list.length} visual${list.length === 1 ? '' : 's'} imported on the phone to Lazy Mixtape Maker's library (${e.message}). Open the pack again to try once more.`;
+  }
+}
+// What to say once visuals that came with a session or pack have gone into Lazy Mixtape Maker.
+function newShadersNote(res) {
+  if (!res || !res.length) return '';
+  const added = res.filter((r) => r.status === 'added');
+  const name = (r) => `"${r.name}" (${r.kind === 'milkdrop' ? 'MilkDrop' : 'Shadertoy'})`;
+  const parts = [];
+  if (added.length) parts.push(`Added ${added.length} visual${added.length === 1 ? '' : 's'} imported on the phone to Lazy Mixtape Maker's library: ${added.slice(0, 8).map(name).join(', ')}${added.length > 8 ? ', …' : ''}. If Lazy Mixtape Maker is open, close and open it again to see ${added.length === 1 ? 'it' : 'them'}.`);
+  const there = res.length - added.length;
+  if (there) parts.push(`${there} ${there === 1 ? 'was' : 'were'} already in Lazy Mixtape Maker.`);
+  return parts.join(' ');
+}
+
 // Your whole visuals library for a pack, so the phone knows what there is to choose from.
 function packVisuals() {
   try {
@@ -376,7 +429,10 @@ app.whenReady().then(() => {
         const { doc, hash } = projectEdit.readProject(file);
         return { type: 'project', project: { file, hash, uids: LP.uids(doc), ...LP.summarize(doc) } };
       }
-      return { type: 'session', session: Session.parse(text) };
+      const sess = Session.parse(text);
+      const note = phoneShadersNote(sess.newShaders);
+      if (note) send('build:event', { type: 'stage', text: note });
+      return { type: 'session', session: sess };
     }
     // A song pack: the session plus the phone's own song files. Unpack the songs beside the pack.
     const stage = (text) => send('build:event', { type: 'stage', text });
@@ -402,6 +458,8 @@ app.whenReady().then(() => {
     if (res.clipsUnpacked) stage(`${res.clipsUnpacked} video clip${res.clipsUnpacked === 1 ? '' : 's'} for the songs' visuals unpacked into ${res.clipsDir}.`);
     if (res.missingClips.length) stage(`${res.missingClips.length} song${res.missingClips.length === 1 ? "'s video clip wasn't" : "s' video clips weren't"} in the pack, so Lazy Mixtape Maker will choose ${res.missingClips.length === 1 ? 'its' : 'their'} visual unless you pick the clip again.`);
     if (res.missing.length) stage(`${res.missing.length} phone song${res.missing.length === 1 ? " wasn't" : "s weren't"} in the pack. Use "Find phone songs" for ${res.missing.length === 1 ? 'it' : 'them'}.`);
+    const shaderNote = phoneShadersNote(res.newShaders);
+    if (shaderNote) stage(shaderNote);
     return { type: 'session', session: res.session };
   });
 
@@ -410,6 +468,47 @@ app.whenReady().then(() => {
     if (!packFile || !songPack.isPack(packFile)) throw new Error("That isn't a song pack");
     if (!projectFile || !path.isAbsolute(projectFile) || !/\.lmm$/i.test(projectFile) || !fs.existsSync(projectFile)) throw new Error('The project file was not found');
     return songPack.extractSong(packFile, String(entry || ''), path.join(path.dirname(projectFile), 'songs'), String(filename || ''));
+  });
+
+  // ---- the Shaders tab: importing visuals the way Lazy Mixtape Maker does, straight into its library ----
+  handle('shaders:list', () => {
+    const lib = visuals();
+    lib.reload();
+    return { found: lib.found, folder: lib.folder, items: readImports().map((x) => ({ ...x, inLmm: !!lib.get(x.id) })) };
+  });
+  handle('shaders:read', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Import Shadertoy shaders or MilkDrop presets',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: 'Shadertoy ZIP or JSON, shader code, MilkDrop presets', extensions: ['zip', 'json', 'milk', 'glsl', 'frag', 'fs', 'txt'] },
+        { name: 'All files', extensions: ['*'] },
+      ],
+    });
+    if (r.canceled || !r.filePaths.length) return null;
+    const out = { shaders: [], problems: [], missing: [] };
+    for (const f of r.filePaths) {
+      const name = path.basename(f);
+      try {
+        let got;
+        if (/\.zip$/i.test(f)) got = ShaderImport.fromZip(name, await songPack.readAll(f));
+        else {
+          if (fs.statSync(f).size > 64 * 1024 * 1024) throw new Error("it's too big to be a shader");
+          got = ShaderImport.fromFile(name, new Uint8Array(fs.readFileSync(f)));
+        }
+        out.shaders.push(...got.shaders);
+        out.problems.push(...got.problems);
+        out.missing.push(...(got.missing || []));
+      } catch (e) {
+        out.problems.push(`${name}: ${e.message}`);
+      }
+    }
+    return out;
+  });
+  handle('shaders:add', (list) => addToLmm(Array.isArray(list) ? list : [], 'computer'));
+  handle('shaders:forget', (id) => {
+    writeImports(readImports().filter((x) => x.id !== String(id || '')));
+    return true;
   });
 
   handle('build:start', async (session) => {

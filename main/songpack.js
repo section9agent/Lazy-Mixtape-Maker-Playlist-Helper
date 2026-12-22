@@ -331,6 +331,7 @@ async function open(file, { dir, dirFor, clipsDirFor, onEvent } = {}) {
   out.created = session.created;
   return {
     session: out,
+    newShaders: session.newShaders || [],   // visuals imported on the phone, for Lazy Mixtape Maker's library
     dir, unpacked, reused, missing, clipsUnpacked, missingClips, clipsDir,
   };
 }
@@ -620,4 +621,17 @@ async function extractSong(file, entryName, dir, wantName) {
   throw new Error(`Couldn't find a free file name for "${stem}" in ${dir}`);
 }
 
-module.exports = { extractSong, readEntries, open, save, isPack, songsDirFor, downloadsDir, findDownload, fromPacks, extractTo, unpackedList, UNPACKED_LIST, DOWNLOADS_DIR };
+// Every file in a zip as bytes: [{ name, bytes }] (shader downloads; refuses anything over `max` unpacked).
+async function readAll(file, max = 512 * 1024 * 1024) {
+  const entries = readEntries(file).filter((e) => !e.name.endsWith('/'));
+  if (entries.reduce((n, e) => n + e.usize, 0) > max) throw new Error("it's too big to be a shader download (over 512 MB unpacked)");
+  const out = [];
+  for (const e of entries) {
+    const chunks = [];
+    for await (const c of entryStream(file, e)) chunks.push(c);
+    out.push({ name: e.name, bytes: new Uint8Array(Buffer.concat(chunks)) });
+  }
+  return out;
+}
+
+module.exports = { readAll, extractSong, readEntries, open, save, isPack, songsDirFor, downloadsDir, findDownload, fromPacks, extractTo, unpackedList, UNPACKED_LIST, DOWNLOADS_DIR };

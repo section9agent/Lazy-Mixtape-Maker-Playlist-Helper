@@ -1,3 +1,23 @@
+## Lazy Mixtape Maker Playlist Helper 0.7.0
+
+**A Shaders tab on both apps: import visuals the way Lazy Mixtape Maker does**
+
+- **Import files…** takes what Lazy Mixtape Maker's own import takes: a Shadertoy ZIP (the browser extension's
+  "Export ZIP", pictures included), Shadertoy JSON (one shader or a whole profile export), Shadertoy code (.glsl,
+  .frag, .fs, .txt) and MilkDrop presets (.milk, or a ZIP with the preset's textures). Pick several files at once.
+  You can also **paste** Shadertoy code, Shadertoy JSON or a MilkDrop preset into the box and press Add.
+- Shadertoy code that doesn't compile is turned away with the line and the reason. A visual with the same code as
+  one Lazy Mixtape Maker already has isn't added twice. Pictures a Shadertoy shader needs that weren't in the import
+  are named; they show as noise until Lazy Mixtape Maker has them.
+- **On the computer** the visuals go straight into Lazy Mixtape Maker's own visuals library, laid out the way Lazy
+  Mixtape Maker keeps it (pictures and MilkDrop textures included). If Lazy Mixtape Maker is open, close and open it
+  again to see them.
+- **On the phone** they wait in the app and you can pick them for songs right away. The next **Save pack** carries
+  them, and when the computer opens that pack it adds them to Lazy Mixtape Maker's library for good (not only to
+  that mix) and says which ones it added.
+- The tab lists what you imported, shows a still of a Shadertoy visual when you tap its name, and ✕ takes one off
+  the list (on the computer it stays in Lazy Mixtape Maker; on the phone it won't go in the next pack).
+
 ## Lazy Mixtape Maker Playlist Helper 0.6.10
 
 **Songs in a Lazy Mixtape Maker project are found the way Lazy Mixtape Maker finds them**

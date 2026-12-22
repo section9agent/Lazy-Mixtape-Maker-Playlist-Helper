@@ -1,0 +1,18 @@
+[preset00]
+fRating=4.000000
+fGammaAdj=1.980000
+fDecay=0.950000
+zoom=1.010000
+rot=0.000000
+warp=0.200000
+nWaveMode=6
+wave_r=0.300000
+wave_g=0.600000
+wave_b=1.000000
+per_frame_1=rot = 0.03*sin(time*0.7) + 0.02*bass;
+per_frame_2=wave_b = 0.8 + 0.2*treb;
+comp_1=shader_body
+comp_2={
+comp_3=ret = tex2D(sampler_main, uv).xyz;
+comp_4=ret += tex2D(sampler_glowtex, uv*2).xyz * 0.25 * bass;
+comp_5=}

@@ -2100,11 +2100,198 @@
     b.classList.remove('hidden');
   }
 
+  // ---------- the Shaders tab: import visuals the way Lazy Mixtape Maker does ----------
+  // On the computer they go straight into Lazy Mixtape Maker's own visuals library. On the phone they wait in the
+  // app and travel in the next pack, and the computer adds them to Lazy Mixtape Maker's library when it opens it.
+  const shTab = { view: null, items: [], showing: '' };
+
+  function shaderBlobUrl(sh) {
+    const urls = {};
+    for (const m of V.mediaInputs(sh)) {
+      const b64 = (sh._media || {})[m.name] || Object.entries(sh._media || {}).find(([k]) => k.split(/[\\/]/).pop() === m.base)?.[1];
+      if (!b64 || urls[m.base] !== undefined) continue;
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      urls[m.base] = URL.createObjectURL(new Blob([bytes], { type: m.type === 'video' ? 'video/mp4' : /\.png$/i.test(m.base) ? 'image/png' : 'image/jpeg' }));
+    }
+    return { url: (name) => urls[String(name).split(/[\\/]/).pop()] || '', free: () => Object.values(urls).forEach((u) => URL.revokeObjectURL(u)) };
+  }
+
+  function shaderView() {
+    if (!window.ShaderView || !window.ShaderView.supported()) return null;
+    if (!shTab.view) shTab.view = window.ShaderView.create($('shaderPrev'));
+    return shTab.view;
+  }
+
+  // Shadertoy code that won't compile is turned away with the reason, as Lazy Mixtape Maker does. MilkDrop presets
+  // aren't checked (Lazy Mixtape Maker doesn't check them either).
+  function compileCheck(list) {
+    const view = shaderView();
+    const good = [];
+    const bad = [];
+    for (const sh of list) {
+      if (sh.kind !== 'shadertoy' || !view) {
+        good.push(sh);
+        continue;
+      }
+      const m = shaderBlobUrl(sh);
+      const err = view.load(sh, m.url);
+      view.stop();
+      m.free();
+      if (err) {
+        const why = err.replace(/^The preview couldn't draw this visual \((.*)\)\..*$/s, '$1').replace(/^ERROR:\s*\d+:(\d+):\s*/, 'line $1: ');
+        bad.push(`${sh.name}: its code doesn't compile (${why}).`);
+      } else good.push(sh);
+    }
+    $('shaderPrevBox').classList.add('hidden');
+    shTab.showing = '';
+    return { good, bad };
+  }
+
+  const KIND_LABEL = { shadertoy: 'Shadertoy', milkdrop: 'MilkDrop', jaguar: 'Jaguar' };
+
+  async function addImported(got, from) {
+    const { good, bad } = compileCheck(got.shaders || []);
+    for (const p of got.problems || []) log(`Couldn't import ${p}`, 'err');
+    for (const p of bad) log(`Couldn't import ${p}`, 'err');
+    if (!good.length) {
+      if (!(got.problems || []).length && !bad.length) log(`Found no Shadertoy shaders or MilkDrop presets in ${from}.`, 'err');
+      return;
+    }
+    const res = await H.shadersAdd(good);
+    const added = res.filter((r) => r.status === 'added');
+    const there = res.filter((r) => r.status !== 'added');
+    if (added.length) {
+      const names = added.map((r) => `${r.name} (${KIND_LABEL[r.kind] || r.kind})`).join(', ');
+      log(isDesktop
+        ? `Added ${added.length} visual${added.length === 1 ? '' : 's'} to Lazy Mixtape Maker's library: ${names}. If Lazy Mixtape Maker is open, close and open it again to see ${added.length === 1 ? 'it' : 'them'}.`
+        : `Imported ${added.length} visual${added.length === 1 ? '' : 's'}: ${names}. ${added.length === 1 ? 'It goes' : 'They go'} to Lazy Mixtape Maker with your next pack, and you can pick ${added.length === 1 ? 'it' : 'them'} for songs now.`, 'good');
+    }
+    const names = (list) => [...new Set(list.map((r) => r.name))].join(', ');
+    const twins = there.filter((r) => r.status === 'same');
+    const again = there.filter((r) => r.status === 'there');
+    if (twins.length) log(isDesktop ? `Already in Lazy Mixtape Maker's library (the same code), so not added again: ${names(twins)}.`
+      : `Already imported or in Lazy Mixtape Maker (the same code), so not added again: ${names(twins)}.`);
+    if (again.length) log(`Already imported: ${names(again)}.`);
+    const addedIds = new Set(added.map((r) => r.id));
+    for (const m of (got.missing || []).filter((x) => !x.id || addedIds.has(x.id))) {
+      log(`${m.name} uses ${m.files.join(', ')}, which ${m.files.length === 1 ? "wasn't" : "weren't"} in the import. ${m.files.length === 1 ? 'It shows' : 'They show'} as noise until Lazy Mixtape Maker has ${m.files.length === 1 ? 'it' : 'them'}.`, 'err');
+    }
+    vis.loaded = false;
+    await refreshShaderList();
+  }
+
+  async function refreshShaderList() {
+    if (!H.shadersList) return;
+    const r = await H.shadersList().catch(() => ({ items: [] }));
+    shTab.items = r.items || [];
+    if (isDesktop) {
+      $('shadersWhere').textContent = r.found
+        ? `They go straight into Lazy Mixtape Maker's visuals library (${r.folder}).`
+        : `They go into Lazy Mixtape Maker's visuals library at ${r.folder || 'its data folder'} (Lazy Mixtape Maker hasn't made that folder yet, so the helper will).`;
+    } else {
+      $('shadersWhere').textContent = 'They travel in your next Save pack, and the computer adds them to Lazy Mixtape Maker\'s library when it opens the pack. You can pick them for songs straight away.';
+    }
+    const ul = $('shaderList');
+    ul.textContent = '';
+    if (!shTab.items.length) {
+      ul.appendChild(el('li', 'hint', 'No imported visuals yet.'));
+      return;
+    }
+    for (const it of [...shTab.items].reverse()) {
+      const li = el('li');
+      const info = el('div', 'sh-info');
+      const name = el('span', 'sh-name', it.name);
+      name.title = 'Show a still of it';
+      const badge = el('span', `badge ${it.kind || ''}`, KIND_LABEL[it.kind] || it.kind || '');
+      const state = isDesktop
+        ? el('span', `sh-state${it.inLmm ? ' in' : ''}`, it.inLmm ? "In Lazy Mixtape Maker's library" : "Not in Lazy Mixtape Maker's library any more")
+        : el('span', `sh-state${it.inLmm ? ' in' : ''}`, it.inLmm ? 'In Lazy Mixtape Maker' : 'Goes to Lazy Mixtape Maker with your next pack');
+      info.append(name, badge, state);
+      const x = el('button', 'ghost small', '✕');
+      x.title = isDesktop ? 'Take it off this list (it stays in Lazy Mixtape Maker)' : 'Take it off this list (it won\'t go in your next pack)';
+      x.addEventListener('click', () => guard(async () => {
+        await H.shadersForget(it.id);
+        if (shTab.showing === it.id) {
+          $('shaderPrevBox').classList.add('hidden');
+          shTab.showing = '';
+        }
+        vis.loaded = false;
+        await refreshShaderList();
+      }, x, 'take the visual off the list'));
+      li.append(info, x);
+      li.addEventListener('click', (e) => {
+        if (e.target === x) return;
+        guard(() => showShaderStill(it), null, 'show the visual');
+      });
+      ul.appendChild(li);
+    }
+  }
+
+  // A still of the visual (visuals only move with a song, in the song's ✎ box).
+  async function showShaderStill(it) {
+    const box = $('shaderPrevBox');
+    if (shTab.showing === it.id) {
+      box.classList.add('hidden');
+      shTab.showing = '';
+      return;
+    }
+    $('shaderPrevName').textContent = it.name;
+    box.classList.remove('hidden');
+    shTab.showing = it.id;
+    $('shaderPrev').classList.toggle('hidden', it.kind !== 'shadertoy');
+    if (it.kind !== 'shadertoy') {
+      $('shaderPrevName').textContent = `${it.name}: MilkDrop presets move with the music, so pick it for a song and play the song in its ✎ box to see it.`;
+      return;
+    }
+    const lib = await visualsLibrary(true);
+    const sh = lib.get(it.id);
+    const view = shaderView();
+    if (!sh || !view) {
+      $('shaderPrevName').textContent = `${it.name}: ${view ? "couldn't find it to show" : "this screen can't draw visuals (WebGL 2 isn't available)"}.`;
+      return;
+    }
+    const url = await mediaResolver(sh);
+    const err = view.load(sh, url);
+    if (err) {
+      $('shaderPrevName').textContent = `${it.name}: ${err}`;
+      return;
+    }
+    view.start();
+    setTimeout(() => view.stop(), 2000);   // a couple of seconds in, so trails and buffers have built up
+  }
+
+  $('btnImportShaders').addEventListener('click', () => guard(async () => {
+    const prog = popup.start('Importing visuals', ['Reading the files', 'Checking the code'], { done: 'Visuals imported' });
+    try {
+      const got = await H.shadersRead(prog);
+      if (!got) return;
+      prog.step(1);
+      await addImported(got, 'those files');
+    } finally {
+      popup.close();
+    }
+  }, $('btnImportShaders'), 'import the visuals'));
+
+  $('btnPasteShader').addEventListener('click', () => guard(async () => {
+    const text = $('shaderPaste').value;
+    if (!text.trim()) {
+      log('Paste Shadertoy code, Shadertoy JSON or a MilkDrop preset into the box first.', 'err');
+      return;
+    }
+    const got = window.HelperShaderImport.fromText(text, $('shaderPasteName').value.trim());
+    const before = (got.shaders || []).length;
+    await addImported(got, 'what you pasted');
+    if (before) {
+      $('shaderPaste').value = '';
+      $('shaderPasteName').value = '';
+    }
+  }, $('btnPasteShader'), 'add the pasted visual'));
+
   // ---------- tabs + start ----------
   document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => {
     document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
-    $('page-yt').classList.toggle('hidden', tab.dataset.tab !== 'yt');
-    $('page-files').classList.toggle('hidden', tab.dataset.tab !== 'files');
+    document.querySelectorAll('.tabpage').forEach((pg) => pg.classList.toggle('hidden', pg.id !== `page-${tab.dataset.tab}`));
+    if (tab.dataset.tab === 'shaders') guard(refreshShaderList, null, 'list the imported visuals');
   }));
 
   async function start() {

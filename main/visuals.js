@@ -3,11 +3,12 @@
 //   (pictures and clips it reads sit beside it); other pictures and clips in <its data folder>/media.
 // Its data folder: LMM_DATA_DIR if set, else %APPDATA%\LazyMixtapeMaker (Windows),
 // ~/Library/Application Support/LazyMixtapeMaker (Mac), $XDG_DATA_HOME or ~/.local/share/LazyMixtapeMaker (Linux).
-// The helper only reads it; Lazy Mixtape Maker adds a visual a mix brings along to its library itself.
+// The helper reads it, and adds the visuals you import with it (addShaders), laid out as Lazy Mixtape Maker does.
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const Visuals = require('../shared/visuals');
+const { sameCode } = require('../shared/shaderimport');
 
 const MILK_TEX = ['.jpg', '.jpeg', '.png', '.bmp', '.tga', '.dds'];
 const EMBED_MAX = 20 << 20;          // Lazy Mixtape Maker leaves files of 20 MB or more out of a mix
@@ -79,6 +80,80 @@ class Library {
 
   get found() {
     return fs.existsSync(this.dir);
+  }
+
+  // Adds visuals (as a mix embeds them: fields plus _media / _milk_files, base64) to Lazy Mixtape Maker's own
+  // library, the way it adds the ones a mix brings along (ShaderLibrary.import_embedded, _save, _attach_files):
+  //   pictures and clips a Shadertoy visual reads go into <data>/media and beside the visual, which then gets a
+  //   folder of its own (shaders/<its name>/<id>.json); a preset's pictures go in its folder too; a visual with
+  //   no files of its own is shaders/<id>.json. Ids are kept, so a mix that names a visual still finds it.
+  // A visual that's already there (same id, or the same code under another id) isn't added twice.
+  // Returns [{ id, name, kind, status: 'added' | 'there' | 'same', as?: id of the copy already there }]
+  addShaders(list) {
+    this.reload();
+    const out = [];
+    const folderName = (sh) => {
+      let name = (String(sh.name || '').replace(/[^A-Za-z0-9._ -]+/g, '').replace(/^[ .]+|[ .]+$/g, '') || 'Shader').slice(0, 60);
+      const taken = new Set([...this.where.entries()].filter(([k, f]) => k !== sh.id && path.dirname(f) !== this.folder)
+        .map(([, f]) => path.basename(path.dirname(f)).toLowerCase()));
+      const other = path.join(this.folder, name);
+      let clash = false;
+      try {
+        clash = fs.statSync(other).isDirectory() && !isFile(path.join(other, `${sh.id}.json`)) && fs.readdirSync(other).some((f) => f.endsWith('.json'));
+      } catch (e) { /* not there */ }
+      if (taken.has(name.toLowerCase()) || clash) name = `${name.slice(0, 50)} (${sh.id.slice(0, 4)})`;
+      return path.join(this.folder, name);
+    };
+    for (const raw of list || []) {
+      const sh = Visuals.cleanShader(raw);
+      if (!sh || Visuals.isBuiltinId(sh.id)) continue;
+      const info = { id: sh.id, name: sh.name, kind: sh.kind };
+      if (this.get(sh.id)) {
+        out.push({ ...info, status: 'there' });
+        continue;
+      }
+      const twin = this.shaders.find((x) => sameCode(x, sh));
+      if (twin) {
+        out.push({ ...info, status: 'same', as: twin.id });
+        continue;
+      }
+      const { _media, _milk_files, ...d } = sh;
+      const doc = { id: d.id, name: d.name, source: d.source, author: d.author, origin: d.origin, url: d.url, energy: d.energy,
+        warnings: d.warnings, added: d.added, passes: d.passes, remix: d.remix || {}, kind: d.kind, category: d.category };
+      // the pictures and clips first, in the shared media folder (as import_embedded does)
+      const mediaDir = path.join(this.dir, 'media');
+      for (const [name, b] of Object.entries(_media || {})) {
+        const f = path.join(mediaDir, Visuals.baseName(name));
+        if (!isFile(f)) {
+          fs.mkdirSync(mediaDir, { recursive: true });
+          fs.writeFileSync(f, Buffer.from(b, 'base64'));
+        }
+      }
+      const needs = Visuals.mediaInputs(sh).filter((m) => !path.isAbsolute(m.name));
+      const milk = Object.entries(_milk_files || {});
+      let target = path.join(this.folder, `${sh.id}.json`);
+      if (needs.length || milk.length) {
+        const folder = folderName(sh);
+        fs.mkdirSync(folder, { recursive: true });
+        for (const m of needs) {
+          const src = this.mediaPath(m.name);
+          const dst = path.join(folder, m.base);
+          if (src && !isFile(dst)) fs.copyFileSync(src, dst);
+        }
+        for (const [name, b] of milk) {
+          const dst = path.join(folder, Visuals.baseName(name));
+          if (!isFile(dst)) fs.writeFileSync(dst, Buffer.from(b, 'base64'));
+        }
+        target = path.join(folder, `${sh.id}.json`);
+      }
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, JSON.stringify(doc, null, 1), 'utf8');
+      this.shaders.push(sh);
+      this.where.set(sh.id, target);
+      out.push({ ...info, status: 'added' });
+    }
+    this.reload();
+    return out;
   }
 
   get(id) {
