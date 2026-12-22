@@ -1,3 +1,21 @@
+## Lazy Mixtape Maker Playlist Helper 0.7.1
+
+**Fixes for the Shaders tab, and phone updates that install over the old app**
+
+- **The Android app now updates in place.** Until now every build was signed with a new throwaway key, so Android
+  refused to install a new version over the old one. From 0.7.1 every build uses the same key. Because 0.7.1's key
+  differs from 0.7.0's, you need to uninstall the old app one last time; after that, updates install normally.
+- **Fixed: backing out of a file picker hung the phone app** (Shaders tab, Add songs, Open session and the others).
+  Backing out now just does nothing, and the progress window only opens once you've picked something.
+- **Multi-pass paste**, like Lazy Mixtape Maker's: a Multi-pass switch next to Paste code gives Common, Buffer A-D and
+  Image tabs, each with what its iChannel0-3 read (nothing, the music, the keyboard, a buffer, or a picture or video
+  clip you pick). Pictures and clips are kept with the shader and named the way Lazy Mixtape Maker names them.
+- **Shaders compile the way Lazy Mixtape Maker compiles them**: Lazy Mixtape Maker's song uniforms (iBpm, iBeat,
+  iSection, iDrop, iDropTimes and the rest), iFrameRate, the LAZY_MIXTAPE_MAKER define, Cube and Volume passes,
+  cubemap and 3D inputs, and its clean-up of pasted code (curly quotes or dashes in comments, Windows line ends,
+  WebGL extension lines). Before, shaders using any of these were turned away though Lazy Mixtape Maker takes them.
+  A shader that really doesn't compile is still turned away, with the pass, the line and the reason.
+
 ## Lazy Mixtape Maker Playlist Helper 0.7.0
 
 **A Shaders tab on both apps: import visuals the way Lazy Mixtape Maker does**

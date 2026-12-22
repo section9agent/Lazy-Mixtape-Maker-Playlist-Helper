@@ -99,3 +99,18 @@ test('a session and a pack carry the phone\'s imported visuals', async () => {
   const got = await songPack.open(file, { dir: path.join(dir, 'out') });
   assert.deepStrictEqual(got.newShaders.map((x) => x.name), ['Chrome Trails', 'Ohm-N-I - Blue Hour Glow']);
 });
+
+test('a multi-pass paste is put together as Lazy Mixtape Maker does', () => {
+  const img = 'void mainImage(out vec4 c, in vec2 p) { c = texture(iChannel0, p / iResolution.xy); }';
+  const r = SI.fromPasses('Trails', 'float k() { return 1.0; }', { A: ['void mainImage(out vec4 c, in vec2 p) { c = vec4(k()); }', { 0: 'buffer:A', 1: 'texture:ab12cd34_grid.png', 3: 'webcam' }], B: ['  ', {}] },
+    [img, { 0: 'buffer:A', 2: 'keyboard' }], { 'ab12cd34_grid.png': new Uint8Array([1, 2, 3]) });
+  const sh = r.shaders[0];
+  assert.deepStrictEqual(sh.passes.map((p) => [p.name, p.type, p.inputs]), [
+    ['Common', 'common', {}], ['Buffer A', 'buffer', { 0: 'buffer:A', 1: 'texture:ab12cd34_grid.png' }], ['Image', 'image', { 0: 'buffer:A', 2: 'keyboard' }]]);
+  assert.strictEqual(sh.source, `float k() { return 1.0; }\n${img}`);
+  assert.strictEqual(sh._media['ab12cd34_grid.png'], 'AQID');
+  assert.deepStrictEqual(r.missing, []);
+  // a bare Image tab with nothing chosen is a plain shader (channel 0 hears the music)
+  assert.deepStrictEqual(SI.fromPasses('', '', {}, [img, {}]).shaders[0].passes, []);
+  assert.throws(() => SI.fromPasses('x', 'float a;', {}, ['  ', {}]), /Image tab is empty/);
+});

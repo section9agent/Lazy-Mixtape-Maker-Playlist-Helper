@@ -375,3 +375,15 @@ body.drag-on { overscroll-behavior: none; }
 .shader-prev.hidden { display: none; }
 #page-shaders { overflow-y: auto; min-height: 0; }
 #page-shaders > * { flex-shrink: 0; }
+.seg { display: inline-flex; gap: 0; align-self: flex-start; border: 1px solid rgba(90, 160, 255, 0.35); border-radius: 10px; overflow: hidden; }
+.seg-btn { border: 0; border-radius: 0; background: transparent; padding: 6px 14px; color: var(--muted); }
+.seg-btn.active { background: rgba(60, 140, 255, 0.25); color: #fff; }
+.multi-pass { display: flex; flex-direction: column; gap: 8px; }
+.multi-pass .hint { margin: 0; }
+.pass-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.pass-tab { padding: 4px 10px; font-size: 13px; background: transparent; border: 1px solid rgba(90, 160, 255, 0.25); border-radius: 8px; color: var(--muted); }
+.pass-tab.active { color: #fff; border-color: #4aa8ff; background: rgba(60, 140, 255, 0.2); }
+.pass-tab.filled::after { content: ' •'; color: #5cf2c2; }
+.pass-channels { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 10px; }
+.pass-channels label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.pass-channels select { width: 100%; min-width: 0; }

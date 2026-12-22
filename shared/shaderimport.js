@@ -283,6 +283,39 @@
     return { shaders: [visual({ name: name || 'Imported shader', source: s, origin: 'pasted' })], problems: [], missing: [] };
   }
 
+  // A multi-pass shader from the code of each Shadertoy tab, as Lazy Mixtape Maker's "Multi-pass" paste does
+  // (visuals.build_passes). buffers: { A: [code, { channel: kind }], ... }; image: [code, { channel: kind }];
+  // media: { name: bytes } for the pictures and clips picked for "texture:<name>" / "video:<name>" inputs.
+  const PASS_KINDS = /^(noise|audio|keyboard|buffer:[ABCD]|(cube|volume):[ABCD]|volnoise:(grey|rgba))$|^(texture|video):./;
+  function fromPasses(name, common = '', buffers = {}, image = ['', {}], media = {}) {
+    if (!image || !String(image[0] || '').trim()) throw new Error('The Image tab is empty - every shader needs an Image pass.');
+    const keep = (ins) => {
+      const out = {};
+      for (const [c, k] of Object.entries(ins || {})) if (PASS_KINDS.test(String(k))) out[String(c)] = String(k);
+      return out;
+    };
+    let passes = [];
+    if (String(common || '').trim()) passes.push({ name: 'Common', type: 'common', code: common, inputs: {} });
+    for (const L of 'ABCD') {
+      const [code, ins] = buffers[L] || ['', {}];
+      if (String(code || '').trim()) passes.push({ name: `Buffer ${L}`, type: 'buffer', code, inputs: keep(ins) });
+    }
+    const imgIns = keep(image[1]);
+    passes.push({ name: 'Image', type: 'image', code: image[0], inputs: imgIns });
+    if (passes.length === 1 && !Object.keys(imgIns).length) passes = [];   // a bare Image pass: a plain shader
+    const source = (String(common || '').trim() ? `${common}\n` : '') + image[0];
+    const sh = visual({ name: name || 'Imported shader', source, origin: 'pasted', passes });
+    const files = {};
+    const missing = [];
+    for (const n of mediaNames(passes)) {
+      const hit = Object.keys(media || {}).find((k) => base(k) === n);
+      if (hit) files[n] = b64(media[hit]);
+      else missing.push(n);
+    }
+    if (Object.keys(files).length) sh._media = files;
+    return { shaders: [sh], problems: [], missing: missing.length ? [{ id: sh.id, name: sh.name, files: missing }] : [] };
+  }
+
   // Two visuals with the same code (Lazy Mixtape Maker keeps one of them).
   function sameCode(a, b) {
     return !!a && !!b && (a.kind || 'shadertoy') === (b.kind || 'shadertoy') && String(a.source || '').trim() === String(b.source || '').trim()
@@ -290,5 +323,5 @@
   }
 
   const ACCEPT = '.zip,.json,.milk,.glsl,.frag,.fs,.txt';
-  return { fromFile, fromZip, fromText, sameCode, looksLikePreset, presetName, referencedTextures, shadertoyEntries, parseShadertoy, ACCEPT, newId };
+  return { fromFile, fromZip, fromText, fromPasses, sameCode, looksLikePreset, presetName, referencedTextures, shadertoyEntries, parseShadertoy, ACCEPT, newId };
 }));

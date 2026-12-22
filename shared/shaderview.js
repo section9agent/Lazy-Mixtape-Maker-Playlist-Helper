@@ -16,25 +16,28 @@ in vec2 p;
 void main(){ gl_Position = vec4(p, 0.0, 1.0); }
 `;
 
+  // What every pass sees, as in Lazy Mixtape Maker's visuals.py (_UNIFORMS); the iChannels are declared after it,
+  // each with the sampler its input needs.
   const HEADER = `#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
+precision highp sampler3D;
+precision highp samplerCube;
 uniform vec3  iResolution;
 uniform float iTime;
 uniform float iTimeDelta;
+uniform float iFrameRate;
 uniform int   iFrame;
 uniform vec4  iMouse;
 uniform vec4  iDate;
 uniform float iSampleRate;
 uniform float iChannelTime[4];
 uniform vec3  iChannelResolution[4];
-uniform sampler2D iChannel0;
-uniform sampler2D iChannel1;
-uniform sampler2D iChannel2;
-uniform sampler2D iChannel3;
-out vec4 _lmm_fragColor;
+`;
+  const HEADER_TAIL = `out vec4 _lmm_fragColor;
 #define texture2D texture
+#define textureCube texture
 #define HW_PERFORMANCE 1
 `;
   const FOOTER = `
@@ -51,18 +54,130 @@ void main(){
     _lmm_fragColor = c;
 }
 `;
-  const SAMPLE_RATE = 44100;
-  const FPS = 30;
+  // A Volume pass fills a 3D texture and a Cube pass a cubemap (Lazy Mixtape Maker's _FOOTER_VOLUME / _FOOTER_CUBE).
+  const FOOTER_VOLUME = `
+uniform float _lmm_vz;
+uniform float _lmm_vy;
+void main(){
+    vec4 c = vec4(0.0);
+    mainVolume(c, vec3(gl_FragCoord.x, gl_FragCoord.y - _lmm_vy, _lmm_vz + 0.5));
+    _lmm_fragColor = c;
+}
+`;
+  const FOOTER_CUBE = `
+uniform int _lmm_face;
+uniform float _lmm_fy;
+void main(){
+    vec2 f = vec2(gl_FragCoord.x, gl_FragCoord.y - _lmm_fy);
+    vec2 st = f / iResolution.xy * 2.0 - 1.0;
+    float sc = st.x, tc = st.y;
+    vec3 d;
+    if (_lmm_face == 0) d = vec3(1.0, -tc, -sc);
+    else if (_lmm_face == 1) d = vec3(-1.0, -tc, sc);
+    else if (_lmm_face == 2) d = vec3(sc, 1.0, tc);
+    else if (_lmm_face == 3) d = vec3(sc, -1.0, -tc);
+    else if (_lmm_face == 4) d = vec3(sc, -tc, 1.0);
+    else d = vec3(-sc, -tc, -1.0);
+    vec4 c = vec4(0.0);
+    mainCubemap(c, f, vec3(0.0), normalize(d));
+    _lmm_fragColor = c;
+}
+`;
+  const FOOTERS = { image: FOOTER, buffer: FOOTER_BUFFER, volume: FOOTER_VOLUME, cubemap: FOOTER_CUBE };
+
+  // Lazy Mixtape Maker's song uniforms (songclock.py): a visual gets the ones it uses and doesn't declare itself.
+  const SONG = { iBpm: 'float', iBeat: 'float', iBar: 'float', iSongTime: 'float', iSongLength: 'float', iSongProgress: 'float',
+    iSection: 'int', iSectionProgress: 'float', iEnergy: 'float', iDrop: 'float', iSongIndex: 'int', iSongBpm: 'float',
+    iFirstBeat: 'float', iDropTimes: 'float' };
+  const SONG_ARRAYS = { iDropTimes: 8 };
+  function songDeclarations(code) {
+    let out = /\bLAZY_MIXTAPE_MAKER\b/.test(code) ? '#define LAZY_MIXTAPE_MAKER 1\n' : '';
+    for (const [name, typ] of Object.entries(SONG)) {
+      if (new RegExp(`\\b${name}\\b`).test(code) && !new RegExp(`\\b(float|int|uint|bool|vec\\d)\\s+${name}\\b`).test(code)) {
+        out += `uniform ${typ} ${name}${SONG_ARRAYS[name] ? `[${SONG_ARRAYS[name]}]` : ''};\n`;
+      }
+    }
+    return out;
+  }
+
+  // The sampler an input needs: cubemaps samplerCube, 3D textures sampler3D, the rest sampler2D (visuals.py).
+  function samplerType(kind) {
+    const k = String(kind || '');
+    if (/^(cube|cubetex):/.test(k)) return 'samplerCube';
+    if (/^(volume|volnoise):/.test(k)) return 'sampler3D';
+    return 'sampler2D';
+  }
+
+  // Lazy Mixtape Maker's clean-up of pasted code (glsl_compat.clean): Windows line ends, characters outside plain
+  // ASCII (in comments, usually) and WebGL extension lines.
+  function clean(src) {
+    return String(src || '').replace(/\uFEFF/g, '').replace(/\r\n?/g, '\n').replace(/[^\x00-\x7F]/g, ' ')
+      .replace(/^[ \t]*#[ \t]*extension[ \t]+GL_(OES|EXT)_[A-Za-z_]+[^\n]*$/gm, '');
+  }
 
   function stripVersion(s) {
     return String(s || '').replace(/^\s*#version[^\n]*\n?/gm, '');
   }
 
-  function fragment(code, buffer, common) {
+  // kind: image | buffer | volume | cubemap (true/false: buffer/image, as before)
+  function fragment(code, kind, common, inputs) {
+    if (kind === true) kind = 'buffer';
+    if (!kind) kind = 'image';
     let src = stripVersion(code);
     if (common) src = stripVersion(common) + '\n' + src;
+    src = clean(src);
+    let chans = '';
+    for (let i = 0; i < 4; i++) chans += `uniform ${samplerType((inputs || {})[String(i)])} iChannel${i};\n`;
     // "#line 1" keeps error line numbers matching the code you see
-    return HEADER + '#line 1\n' + src + '\n' + (buffer ? FOOTER_BUFFER : FOOTER);
+    return HEADER + songDeclarations(src) + chans + HEADER_TAIL + '#line 1\n' + src + '\n' + (FOOTERS[kind] || FOOTER);
+  }
+
+  // The passes a visual is drawn with (a plain visual is one Image pass reading the music on channel 0).
+  function passList(shader) {
+    return shader.passes && shader.passes.length ? shader.passes : [{ name: 'Image', type: 'image', code: shader.source, inputs: null }];
+  }
+
+  // Whether a Shadertoy visual compiles, pass by pass, as Lazy Mixtape Maker checks it before adding it:
+  // '' if it does, otherwise which pass and why. MilkDrop presets aren't compiled (Lazy Mixtape Maker reads them
+  // with its own engine). null when this device can't check (no WebGL 2).
+  let checkGl = null;
+  function check(shader) {
+    if (!shader) return 'There is no shader.';
+    if (shader.kind && shader.kind !== 'shadertoy') return '';
+    if (!String(shader.source || '').includes('mainImage') && !(shader.passes || []).some((p) => String(p.code || '').includes('mainImage'))) {
+      return "No mainImage function found - paste the Shadertoy 'Image' code.";
+    }
+    if (!checkGl) {
+      try {
+        const c = document.createElement('canvas');
+        c.width = 4;
+        c.height = 4;
+        checkGl = c.getContext('webgl2');
+      } catch (e) {
+        checkGl = null;
+      }
+      if (!checkGl) return null;
+    }
+    const gl = checkGl;
+    const raw = passList(shader);
+    const common = (raw.find((p) => p.type === 'common') || {}).code || '';
+    for (const p of raw) {
+      if (p.type === 'common') continue;
+      const type = ['buffer', 'volume', 'cubemap'].includes(p.type) ? p.type : 'image';
+      const src = fragment(p.code, type, common, p.inputs || null);
+      const s = gl.createShader(gl.FRAGMENT_SHADER);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      const ok = gl.getShaderParameter(s, gl.COMPILE_STATUS);
+      const log = ok ? '' : gl.getShaderInfoLog(s) || 'it would not compile';
+      gl.deleteShader(s);
+      if (!ok) {
+        const lines = log.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 3)
+          .map((l) => l.replace(/^ERROR:\s*\d+:(\d+):\s*/, 'line $1: '));
+        return `${raw.length > 1 ? `${p.name || 'Image'}: ` : ''}${lines.join('; ')}`;
+      }
+    }
+    return '';
   }
 
   function supported() {
@@ -114,6 +229,13 @@ void main(){
     const audio = tex(512, 2, gl.R8, gl.RED, gl.UNSIGNED_BYTE, audioData);
     const keyboard = tex(256, 3, gl.R8, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(256 * 3), null, gl.NEAREST);
     const blank = tex(1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    // Stand-ins for cubemap and 3D inputs (a Cube or Volume pass, or a cubemap picture).
+    const blankCube = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, blankCube);
+    for (let f = 0; f < 6; f++) gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    const blank3d = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_3D, blank3d);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
 
     let analyser = null;
     let freq = null;
@@ -141,11 +263,11 @@ void main(){
       return s;
     }
 
-    function program(code, buffer, common) {
+    function program(code, kind, common, inputs) {
       const vs = compile(gl.VERTEX_SHADER, VERTEX);
       let fs;
       try {
-        fs = compile(gl.FRAGMENT_SHADER, fragment(code, buffer, common));
+        fs = compile(gl.FRAGMENT_SHADER, fragment(code, kind, common, inputs));
       } catch (e) {
         gl.deleteShader(vs);
         throw e;
@@ -163,7 +285,7 @@ void main(){
         throw new Error(log);
       }
       const u = {};
-      for (const n of ['iResolution', 'iTime', 'iTimeDelta', 'iFrame', 'iMouse', 'iDate', 'iSampleRate', 'iChannelTime', 'iChannelResolution', 'iChannel0', 'iChannel1', 'iChannel2', 'iChannel3']) {
+      for (const n of ['iResolution', 'iTime', 'iTimeDelta', 'iFrameRate', 'iFrame', 'iMouse', 'iDate', 'iSampleRate', 'iChannelTime', 'iChannelResolution', 'iChannel0', 'iChannel1', 'iChannel2', 'iChannel3', ...Object.keys(SONG)]) {
         u[n] = gl.getUniformLocation(p, n) || gl.getUniformLocation(p, n + '[0]');
       }
       return { p, u };
@@ -305,9 +427,12 @@ void main(){
       const sizes = [];
       for (let ch = 0; ch < 4; ch++) {
         let kind = ps.inputs ? ps.inputs[String(ch)] : ch === 0 ? 'audio' : 'noise';
-        const tx = channelTex(kind, !kind);
+        const st = samplerType(kind);
+        const tx = st === 'sampler2D' ? channelTex(kind, !kind) : { t: null, w: 1, h: 1 };
         gl.activeTexture(gl.TEXTURE0 + ch);
-        gl.bindTexture(gl.TEXTURE_2D, tx.t);
+        if (st === 'samplerCube') gl.bindTexture(gl.TEXTURE_CUBE_MAP, blankCube);
+        else if (st === 'sampler3D') gl.bindTexture(gl.TEXTURE_3D, blank3d);
+        else gl.bindTexture(gl.TEXTURE_2D, tx.t);
         if (u['iChannel' + ch]) gl.uniform1i(u['iChannel' + ch], ch);
         sizes.push(tx.w, tx.h, 1);
       }
@@ -320,6 +445,23 @@ void main(){
       if (u.iSampleRate) gl.uniform1f(u.iSampleRate, SAMPLE_RATE);
       if (u.iChannelTime) gl.uniform1fv(u.iChannelTime, [t, t, t, t]);
       if (u.iChannelResolution) gl.uniform3fv(u.iChannelResolution, sizes);
+      if (u.iFrameRate) gl.uniform1f(u.iFrameRate, FPS);
+      // the song uniforms: a steady 120 BPM song for the preview
+      const beat = t * 2;
+      if (u.iBpm) gl.uniform1f(u.iBpm, 120);
+      if (u.iSongBpm) gl.uniform1f(u.iSongBpm, 120);
+      if (u.iBeat) gl.uniform1f(u.iBeat, beat);
+      if (u.iBar) gl.uniform1f(u.iBar, beat / 4);
+      if (u.iSongTime) gl.uniform1f(u.iSongTime, t);
+      if (u.iSongLength) gl.uniform1f(u.iSongLength, 180);
+      if (u.iSongProgress) gl.uniform1f(u.iSongProgress, Math.min(1, t / 180));
+      if (u.iSection) gl.uniform1i(u.iSection, Math.floor(beat / 32) % 2 ? 2 : 1);
+      if (u.iSectionProgress) gl.uniform1f(u.iSectionProgress, (beat % 32) / 32);
+      if (u.iEnergy) gl.uniform1f(u.iEnergy, 0.6);
+      if (u.iDrop) gl.uniform1f(u.iDrop, 0);
+      if (u.iSongIndex) gl.uniform1i(u.iSongIndex, 0);
+      if (u.iFirstBeat) gl.uniform1f(u.iFirstBeat, 0);
+      if (u.iDropTimes) gl.uniform1fv(u.iDropTimes, [-1, -1, -1, -1, -1, -1, -1, -1]);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
 
@@ -392,9 +534,10 @@ void main(){
         const common = (raw.find((p) => p.type === 'common') || {}).code || '';
         try {
           for (const p of raw) {
-            if (p.type === 'common') continue;
-            passes.push({ name: p.name || 'Image', type: p.type === 'buffer' ? 'buffer' : 'image', inputs: p.inputs || null,
-              prog: program(p.code, p.type === 'buffer', common) });
+            // Cube and Volume passes aren't drawn in the preview (what reads them gets a blank one)
+            if (p.type === 'common' || p.type === 'cubemap' || p.type === 'volume') continue;
+            const type = p.type === 'buffer' ? 'buffer' : 'image';
+            passes.push({ name: p.name || 'Image', type, inputs: p.inputs || null, prog: program(p.code, type, common, p.inputs || null) });
           }
           if (!passes.some((p) => p.type === 'image')) throw new Error('it has no Image pass');
         } catch (e) {
@@ -450,6 +593,8 @@ void main(){
         this.stop();
         freeShader();
         for (const x of [noise, audio, keyboard, blank]) gl.deleteTexture(x.t);
+        gl.deleteTexture(blankCube);
+        gl.deleteTexture(blank3d);
         gl.deleteBuffer(vbo);
         const lose = gl.getExtension('WEBGL_lose_context');
         if (lose) lose.loseContext();
@@ -457,5 +602,5 @@ void main(){
     };
   }
 
-  return { create, supported, fragment, fakeAudio };
+  return { create, supported, fragment, fakeAudio, check, samplerType };
 });

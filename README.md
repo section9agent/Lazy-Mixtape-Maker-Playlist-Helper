@@ -161,10 +161,12 @@ Both apps have a **Shaders** tab that imports visuals the same way Lazy Mixtape 
 - a Shadertoy ZIP (the browser extension's "Export ZIP", with its pictures), Shadertoy JSON (one shader or a whole
   profile export) or Shadertoy code (.glsl, .frag, .fs, .txt);
 - MilkDrop presets (.milk), or a ZIP with a preset and its textures;
-- or paste the code, JSON or preset into the box and press **Add**.
+- or paste the code, JSON or preset into the box and press **Add**;
+- or switch to **Multi-pass** and paste each Shadertoy tab (Common, Buffer A-D, Image), choosing what each
+  iChannel reads, the same way Lazy Mixtape Maker's Multi-pass tab works.
 
-Code that doesn't compile is turned away with the reason, and a visual Lazy Mixtape Maker already has isn't added
-twice.
+Every pass is compiled the way Lazy Mixtape Maker wraps it (its song uniforms included). Code that doesn't compile
+is turned away with the pass, line and reason, and a visual Lazy Mixtape Maker already has isn't added twice.
 
 - **Computer:** imported visuals go straight into Lazy Mixtape Maker's visuals library (its data folder's `shaders`
   folder, the same place its own import uses). Restart Lazy Mixtape Maker if it's open.
@@ -282,7 +284,7 @@ Builds come from GitHub Actions as a draft release (Actions tab → **Build apps
 | Windows | `LMM-Playlist-Helper-<version>-win-x64.zip`: unzip, run `Lazy Mixtape Maker Playlist Helper.exe` |
 | macOS (Apple silicon) | `…-mac-arm64.zip`. The app isn't signed: if macOS says it's damaged, run `xattr -cr "/Applications/Lazy Mixtape Maker Playlist Helper.app"` |
 | Linux / Steam Deck | `…-linux-x86_64.AppImage` (make it executable and run), or the `.tar.gz` |
-| Android | `…-android.apk`: allow installs from your browser or file manager, then open it |
+| Android | `…-android.apk`: allow installs from your browser or file manager, then open it. From 0.7.1 on, a new version installs over the old one (coming from 0.7.0 or older, uninstall the old app once first) |
 
 ## Building it yourself
 

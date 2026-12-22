@@ -215,13 +215,39 @@
   }
 
   // A file picker that resolves with the files the person chose.
+  // The phone's file picker. Backing out of it picks nothing ([]): the WebView says so with a "cancel" event; an
+  // older one that doesn't is caught when the app comes back without a pick.
   function pick(accept, multiple) {
     return new Promise((resolve) => {
       const inp = document.createElement('input');
       inp.type = 'file';
       inp.accept = accept;
       inp.multiple = !!multiple;
-      inp.addEventListener('change', () => resolve(Array.from(inp.files || [])));
+      let done = false;
+      let timer = null;
+      const finish = (files) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        window.removeEventListener('focus', back);
+        document.removeEventListener('visibilitychange', back);
+        resolve(files);
+      };
+      const hasCancel = 'oncancel' in inp && !inp.__noCancel;   // (__noCancel: to test the older way)
+      // Only for a WebView without the "cancel" event: a pick from a cloud app can take a while to arrive, so wait.
+      const back = () => {
+        if (hasCancel || document.visibilityState === 'hidden') return;
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          if (!inp.files || !inp.files.length) finish([]);
+        }, 4000);
+      };
+      inp.addEventListener('change', () => finish(Array.from(inp.files || [])));
+      inp.addEventListener('cancel', () => finish([]));
+      setTimeout(() => {
+        window.addEventListener('focus', back);
+        document.addEventListener('visibilitychange', back);
+      }, 300);
       inp.click();
     });
   }

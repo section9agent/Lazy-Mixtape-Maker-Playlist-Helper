@@ -116,6 +116,8 @@
         job = {};
         // The background part starts with the work itself, not while a file picker is open.
         const ensureBg = () => {
+          // The popup shows once the work starts, never while a file picker is still open.
+          if (job === me && !timer && !(dlg() && dlg().open)) timer = setTimeout(show, 350);
           if (H.background && !popup.bg && job === me) {
             popup.bg = H.background.begin(title, stepNames[0] || '');
             popup.bg.doneTitle = done;
@@ -132,7 +134,7 @@
         $('progHide').classList.toggle('hidden', !hideable);
         draw();
         clearTimeout(timer);
-        timer = setTimeout(show, 350);
+        timer = null;
         const me = job;
         const handle = {
           step(i) {
@@ -2105,45 +2107,26 @@
   // app and travel in the next pack, and the computer adds them to Lazy Mixtape Maker's library when it opens it.
   const shTab = { view: null, items: [], showing: '' };
 
-  function shaderBlobUrl(sh) {
-    const urls = {};
-    for (const m of V.mediaInputs(sh)) {
-      const b64 = (sh._media || {})[m.name] || Object.entries(sh._media || {}).find(([k]) => k.split(/[\\/]/).pop() === m.base)?.[1];
-      if (!b64 || urls[m.base] !== undefined) continue;
-      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      urls[m.base] = URL.createObjectURL(new Blob([bytes], { type: m.type === 'video' ? 'video/mp4' : /\.png$/i.test(m.base) ? 'image/png' : 'image/jpeg' }));
-    }
-    return { url: (name) => urls[String(name).split(/[\\/]/).pop()] || '', free: () => Object.values(urls).forEach((u) => URL.revokeObjectURL(u)) };
-  }
-
   function shaderView() {
     if (!window.ShaderView || !window.ShaderView.supported()) return null;
     if (!shTab.view) shTab.view = window.ShaderView.create($('shaderPrev'));
     return shTab.view;
   }
 
-  // Shadertoy code that won't compile is turned away with the reason, as Lazy Mixtape Maker does. MilkDrop presets
-  // aren't checked (Lazy Mixtape Maker doesn't check them either).
+  // Shadertoy code that won't compile is turned away with the reason, as Lazy Mixtape Maker does: every pass is
+  // compiled the way Lazy Mixtape Maker wraps it (its song uniforms, cube and volume passes included). MilkDrop
+  // presets aren't compiled (Lazy Mixtape Maker reads them with its own engine and doesn't either).
   function compileCheck(list) {
-    const view = shaderView();
     const good = [];
     const bad = [];
+    let unchecked = 0;
     for (const sh of list) {
-      if (sh.kind !== 'shadertoy' || !view) {
-        good.push(sh);
-        continue;
-      }
-      const m = shaderBlobUrl(sh);
-      const err = view.load(sh, m.url);
-      view.stop();
-      m.free();
-      if (err) {
-        const why = err.replace(/^The preview couldn't draw this visual \((.*)\)\..*$/s, '$1').replace(/^ERROR:\s*\d+:(\d+):\s*/, 'line $1: ');
-        bad.push(`${sh.name}: its code doesn't compile (${why}).`);
-      } else good.push(sh);
+      const err = window.ShaderView ? window.ShaderView.check(sh) : null;
+      if (err === null) unchecked++;
+      if (err) bad.push(`${sh.name}: its code doesn't compile (${err}).`);
+      else good.push(sh);
     }
-    $('shaderPrevBox').classList.add('hidden');
-    shTab.showing = '';
+    if (unchecked) log(`This ${isDesktop ? 'computer' : 'phone'} can't compile shaders (no WebGL 2), so ${unchecked === 1 ? "one wasn't" : `${unchecked} weren't`} checked. Lazy Mixtape Maker checks ${unchecked === 1 ? 'it' : 'them'} when it draws ${unchecked === 1 ? 'it' : 'them'}.`);
     return { good, bad };
   }
 
@@ -2155,7 +2138,7 @@
     for (const p of bad) log(`Couldn't import ${p}`, 'err');
     if (!good.length) {
       if (!(got.problems || []).length && !bad.length) log(`Found no Shadertoy shaders or MilkDrop presets in ${from}.`, 'err');
-      return;
+      return false;
     }
     const res = await H.shadersAdd(good);
     const added = res.filter((r) => r.status === 'added');
@@ -2178,6 +2161,7 @@
     }
     vis.loaded = false;
     await refreshShaderList();
+    return !bad.length;
   }
 
   async function refreshShaderList() {
@@ -2272,18 +2256,135 @@
     }
   }, $('btnImportShaders'), 'import the visuals'));
 
-  $('btnPasteShader').addEventListener('click', () => guard(async () => {
-    const text = $('shaderPaste').value;
-    if (!text.trim()) {
-      log('Paste Shadertoy code, Shadertoy JSON or a MilkDrop preset into the box first.', 'err');
-      return;
+  // ---- pasting: one box, or Lazy Mixtape Maker's "Multi-pass" (Common, Buffer A-D, Image, and each tab's inputs)
+  const mp = { mode: 'one', pass: 'image', code: { common: '', A: '', B: '', C: '', D: '', image: '' },
+    ins: { A: {}, B: {}, C: {}, D: {}, image: {} }, media: {} };
+  const MP_LABEL = { common: 'Common', A: 'Buffer A', B: 'Buffer B', C: 'Buffer C', D: 'Buffer D', image: 'Image' };
+  const CH_OPTIONS = [['noise', 'Nothing / noise texture'], ['audio', 'Music (audio)'], ['keyboard', 'Keyboard'],
+    ['buffer:A', 'Buffer A'], ['buffer:B', 'Buffer B'], ['buffer:C', 'Buffer C'], ['buffer:D', 'Buffer D']];
+
+  function mediaLabel(kind) {
+    const m = /^(texture|video):(.+)$/.exec(kind);
+    const n = m[2].replace(/^[0-9a-f]{8}_/, '');
+    return `${m[1] === 'video' ? 'Video' : 'Picture'}: ${n}`;
+  }
+
+  function drawPassEditor() {
+    document.querySelectorAll('#passTabs .pass-tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.pass === mp.pass);
+      b.classList.toggle('filled', !!mp.code[b.dataset.pass].trim());
+    });
+    $('passCode').value = mp.code[mp.pass];
+    $('passCode').placeholder = mp.pass === 'image' ? 'Paste the Image tab code here (required)'
+      : `Paste the ${MP_LABEL[mp.pass]} code here (leave empty if the shader has no ${MP_LABEL[mp.pass]} tab)`;
+    const box = $('passChannels');
+    box.textContent = '';
+    if (mp.pass === 'common') return;
+    const ins = mp.ins[mp.pass];
+    for (let ch = 0; ch < 4; ch++) {
+      const lab = el('label', '', `iChannel${ch}`);
+      const sel = document.createElement('select');
+      const cur = ins[ch] || 'noise';
+      const opts = [...CH_OPTIONS];
+      if (/^(texture|video):/.test(cur)) opts.push([cur, mediaLabel(cur)]);
+      opts.push(['pick:texture', 'Picture…'], ['pick:video', 'Video clip…']);
+      for (const [v, t] of opts) {
+        const o = document.createElement('option');
+        o.value = v;
+        o.textContent = t;
+        sel.appendChild(o);
+      }
+      sel.value = cur;
+      sel.addEventListener('change', () => {
+        const v = sel.value;
+        if (v.startsWith('pick:')) {
+          sel.value = cur;   // stays as it was unless a file is picked
+          pickChannelFile(v.slice(5), mp.pass, ch);
+          return;
+        }
+        if (v === 'noise') delete ins[ch];
+        else ins[ch] = v;
+        drawPassEditor();
+      });
+      lab.appendChild(sel);
+      box.appendChild(lab);
     }
-    const got = window.HelperShaderImport.fromText(text, $('shaderPasteName').value.trim());
-    const before = (got.shaders || []).length;
-    await addImported(got, 'what you pasted');
-    if (before) {
+  }
+
+  // A picture or clip for a channel, kept with the shader (named as Lazy Mixtape Maker names the files it keeps).
+  function pickChannelFile(type, pass, ch) {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = type === 'video' ? 'video/*,.mp4,.webm,.mov,.mkv,.avi,.ogv' : 'image/*,.png,.jpg,.jpeg,.bmp,.gif,.webp';
+    inp.addEventListener('change', () => guard(async () => {
+      const f = inp.files && inp.files[0];
+      if (!f) return;
+      if (f.size >= 20 * 1024 * 1024) throw new Error(`${f.name} is 20 MB or more, and Lazy Mixtape Maker leaves files that big out of a mix. Pick a smaller ${type === 'video' ? 'clip' : 'picture'}.`);
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      let h = '';
+      try {
+        const head = new Uint8Array(Math.min(bytes.length, 1 << 20) + String(f.size).length);
+        head.set(bytes.subarray(0, 1 << 20));
+        head.set(new TextEncoder().encode(String(f.size)), Math.min(bytes.length, 1 << 20));
+        const d = new Uint8Array(await crypto.subtle.digest('SHA-1', head));
+        h = Array.from(d.slice(0, 4), (x) => x.toString(16).padStart(2, '0')).join('');
+      } catch (e) {
+        h = Array.from(crypto.getRandomValues(new Uint8Array(4)), (x) => x.toString(16).padStart(2, '0')).join('');
+      }
+      const name = `${h}_${f.name.replace(/[^A-Za-z0-9._-]/g, '_')}`;
+      mp.media[name] = bytes;
+      mp.ins[pass][ch] = `${type}:${name}`;
+      drawPassEditor();
+    }, null, 'use that file'));
+    inp.click();
+  }
+
+  function setPasteMode(mode) {
+    mp.mode = mode;
+    $('pasteModeOne').classList.toggle('active', mode === 'one');
+    $('pasteModeMulti').classList.toggle('active', mode === 'multi');
+    $('shaderPaste').classList.toggle('hidden', mode !== 'one');
+    $('multiPass').classList.toggle('hidden', mode !== 'multi');
+    if (mode === 'multi') drawPassEditor();
+  }
+  $('pasteModeOne').addEventListener('click', () => setPasteMode('one'));
+  $('pasteModeMulti').addEventListener('click', () => setPasteMode('multi'));
+  document.querySelectorAll('#passTabs .pass-tab').forEach((b) => b.addEventListener('click', () => {
+    mp.pass = b.dataset.pass;
+    drawPassEditor();
+  }));
+  $('passCode').addEventListener('input', () => {
+    mp.code[mp.pass] = $('passCode').value;
+    const tab = document.querySelector(`#passTabs .pass-tab[data-pass="${mp.pass}"]`);
+    if (tab) tab.classList.toggle('filled', !!mp.code[mp.pass].trim());
+  });
+
+  $('btnPasteShader').addEventListener('click', () => guard(async () => {
+    const name = $('shaderPasteName').value.trim();
+    let got;
+    if (mp.mode === 'multi') {
+      const buffers = {};
+      for (const L of 'ABCD') buffers[L] = [mp.code[L], mp.ins[L]];
+      got = window.HelperShaderImport.fromPasses(name, mp.code.common, buffers, [mp.code.image, mp.ins.image], mp.media);
+    } else {
+      const text = $('shaderPaste').value;
+      if (!text.trim()) {
+        log('Paste Shadertoy code, Shadertoy JSON or a MilkDrop preset into the box first.', 'err');
+        return;
+      }
+      got = window.HelperShaderImport.fromText(text, name);
+    }
+    const added = await addImported(got, 'what you pasted');
+    if (added) {
       $('shaderPaste').value = '';
       $('shaderPasteName').value = '';
+      if (mp.mode === 'multi') {
+        for (const k of Object.keys(mp.code)) mp.code[k] = '';
+        for (const k of Object.keys(mp.ins)) mp.ins[k] = {};
+        mp.media = {};
+        mp.pass = 'image';
+        drawPassEditor();
+      }
     }
   }, $('btnPasteShader'), 'add the pasted visual'));
 

@@ -70,7 +70,24 @@
         <div class="row wrap">
           <button id="btnImportShaders" class="neon">Import files…</button>
         </div>
+        <div class="seg" role="tablist" aria-label="How to paste">
+          <button id="pasteModeOne" class="seg-btn active" data-mode="one" role="tab">Paste code</button>
+          <button id="pasteModeMulti" class="seg-btn" data-mode="multi" role="tab">Multi-pass</button>
+        </div>
         <textarea id="shaderPaste" class="shader-paste" rows="5" spellcheck="false" placeholder="…or paste Shadertoy code, Shadertoy JSON or a MilkDrop preset here"></textarea>
+        <div id="multiPass" class="multi-pass hidden">
+          <p class="hint">Fill in only the tabs the shader has, then set what each <i>iChannel</i> reads (Shadertoy shows it under each tab). A buffer that reads its own name is a feedback loop.</p>
+          <div class="pass-tabs" id="passTabs">
+            <button class="pass-tab" data-pass="common">Common</button>
+            <button class="pass-tab" data-pass="A">Buffer A</button>
+            <button class="pass-tab" data-pass="B">Buffer B</button>
+            <button class="pass-tab" data-pass="C">Buffer C</button>
+            <button class="pass-tab" data-pass="D">Buffer D</button>
+            <button class="pass-tab active" data-pass="image">Image</button>
+          </div>
+          <textarea id="passCode" class="shader-paste" rows="9" spellcheck="false"></textarea>
+          <div class="pass-channels" id="passChannels"></div>
+        </div>
         <div class="row">
           <input id="shaderPasteName" type="text" placeholder="Name (optional)" autocomplete="off">
           <button id="btnPasteShader">Add</button>
