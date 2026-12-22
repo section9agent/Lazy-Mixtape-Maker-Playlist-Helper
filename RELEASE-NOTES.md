@@ -1,3 +1,17 @@
+## Lazy Mixtape Maker Playlist Helper 0.7.2
+
+**Visual previews draw again**
+
+- **Fixed: every Shadertoy visual preview stayed black in 0.7.1**, on the phone and on the computer (the ✎ box and
+  the Shaders tab). A setting the preview needs every frame was deleted by mistake while the compiling was reworked,
+  so it stopped before drawing anything. A new test now runs the preview's drawing code, so this can't slip through
+  again.
+- **When the phone takes the graphics away** (Android can do this while you're in another app), the preview is made
+  again when you come back instead of staying black.
+- **A preview that only draws black now says so on screen**, with what the graphics reported (frames drawn, size,
+  the phone's graphics chip), instead of a silent black box. Some visuals really do start black; for the rest, a
+  screenshot of that line shows what went wrong.
+
 ## Lazy Mixtape Maker Playlist Helper 0.7.1
 
 **Fixes for the Shaders tab, and phone updates that install over the old app**

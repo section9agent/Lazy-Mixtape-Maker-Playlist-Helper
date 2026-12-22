@@ -980,6 +980,29 @@
     sel.value = vis.choice === '@clip' && yt ? '@yt' : vis.choice;
   }
 
+  // A Shadertoy preview on a fresh canvas (a canvas whose graphics were taken away can't be drawn on again).
+  function freshShaderView(id) {
+    const old = $(id);
+    const c = old.cloneNode(false);
+    old.replaceWith(c);
+    return window.ShaderView.create(c);
+  }
+
+  // When a preview has drawn frames that are all black, say so on screen with what the graphics reported, so a
+  // phone that can't draw these visuals shows why instead of a black box.
+  function blackNote(view) {
+    if (!view || !view.diagnostics) return '';
+    const d = view.diagnostics();
+    if (d.lost) return `The ${isDesktop ? 'computer' : 'phone'} took the graphics away from the preview. Pick the visual again to bring it back.`;
+    if (!d.probes || d.lit) return '';
+    const bits = [`${d.frames} frame${d.frames === 1 ? '' : 's'} drawn`, `${d.size[0]}x${d.size[1]}`];
+    if (d.renderer) bits.push(d.renderer);
+    if (d.last && d.last.error) bits.push(`WebGL error ${d.last.error}`);
+    if (d.error) bits.push(`WebGL error ${d.error}`);
+    bits.push(d.floatBuffers ? 'float buffers' : 'no float buffers');
+    return `The preview has drawn only black so far (${bits.join(', ')}). If this visual isn't meant to start black, a screenshot of this line helps me fix it.`;
+  }
+
   function stageMode(mode, msg) {
     const st = $('visStage');
     st.classList.remove('shader', 'video', 'still', 'frame', 'milk', 'has-msg-full');
@@ -1047,9 +1070,9 @@
     if (vis.playing) return;
     if (vis.kind === 'shader' && vis.view) {
       vis.view.start();
-      requestAnimationFrame(() => requestAnimationFrame(() => {
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => {
         if (tok === vis.token && !vis.playing && vis.view) vis.view.stop();
-      }));
+      })));
     } else if (vis.kind === 'milk' && vis.milk) {
       // MilkDrop needs a moment to draw anything
       setTimeout(() => {
@@ -1275,7 +1298,8 @@
       stageMode('', "This screen can't draw visuals (WebGL 2 isn't available), but the mix will use it.");
       return;
     }
-    if (!vis.view) vis.view = window.ShaderView.create($('visCanvas'));
+    if (vis.view && vis.view.lost) vis.view = null;
+    if (!vis.view) vis.view = freshShaderView('visCanvas');
     const url = await mediaResolver(sh);
     if (tok !== vis.token) return;
     const err = vis.view.load(sh, url);
@@ -1289,6 +1313,8 @@
       if (tok !== vis.token || !vis.view) return;
       const lost = vis.view.missingMedia();
       if (lost.length) $('visMsg').textContent = `Couldn't find ${lost.join(', ')} for the preview, so ${lost.length === 1 ? 'it shows' : 'they show'} as noise here.`;
+      const black = blackNote(vis.view);
+      if (black) $('visMsg').textContent = black;
     }, 1500);
     $('visNote').textContent = vis.playing ? 'Moving to the song.' : '';
   }
@@ -2109,7 +2135,8 @@
 
   function shaderView() {
     if (!window.ShaderView || !window.ShaderView.supported()) return null;
-    if (!shTab.view) shTab.view = window.ShaderView.create($('shaderPrev'));
+    if (shTab.view && shTab.view.lost) shTab.view = null;
+    if (!shTab.view) shTab.view = freshShaderView('shaderPrev');
     return shTab.view;
   }
 
@@ -2240,8 +2267,13 @@
       $('shaderPrevName').textContent = `${it.name}: ${err}`;
       return;
     }
+    $('shaderPrevName').textContent = it.name;
     view.start();
-    setTimeout(() => view.stop(), 2000);   // a couple of seconds in, so trails and buffers have built up
+    setTimeout(() => {
+      view.stop();   // a couple of seconds in, so trails and buffers have built up
+      const black = blackNote(view);
+      if (black && shTab.showing === it.id) $('shaderPrevName').textContent = `${it.name}: ${black}`;
+    }, 2000);
   }
 
   $('btnImportShaders').addEventListener('click', () => guard(async () => {
@@ -2416,7 +2448,22 @@
     // The phone app tells the log what it's doing in the background (keeping copies of songs).
     window.addEventListener('helper-note', (e) => { if (e.detail && e.detail.msg) log(e.detail.msg, e.detail.kind); });
     // Android may close the app while it's in the background, so save the mixtape whenever it's put away.
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveDraft(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        saveDraft();
+        return;
+      }
+      // Android can take the graphics away while the app is in the background: draw the preview again.
+      setTimeout(() => {
+        if (vis.open && vis.kind === 'shader' && vis.view && vis.view.lost) {
+          guard(async () => {
+            const wasPlaying = vis.playing;
+            await showVisual();
+            if (wasPlaying && vis.playing) runVisual(true);
+          }, null, 'show the visual again');
+        }
+      }, 300);
+    });
     window.addEventListener('pagehide', saveDraft);
     renderTracks();
     checkUpdates();

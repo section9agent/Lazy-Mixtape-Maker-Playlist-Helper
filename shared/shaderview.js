@@ -84,6 +84,8 @@ void main(){
 }
 `;
   const FOOTERS = { image: FOOTER, buffer: FOOTER_BUFFER, volume: FOOTER_VOLUME, cubemap: FOOTER_CUBE };
+  const SAMPLE_RATE = 44100;
+  const FPS = 30;
 
   // Lazy Mixtape Maker's song uniforms (songclock.py): a visual gets the ones it uses and doesn't declare itself.
   const SONG = { iBpm: 'float', iBeat: 'float', iBar: 'float', iSongTime: 'float', iSongLength: 'float', iSongProgress: 'float',
@@ -147,6 +149,7 @@ void main(){
     if (!String(shader.source || '').includes('mainImage') && !(shader.passes || []).some((p) => String(p.code || '').includes('mainImage'))) {
       return "No mainImage function found - paste the Shadertoy 'Image' code.";
     }
+    if (checkGl && checkGl.isContextLost()) checkGl = null;   // (a phone can take the graphics away)
     if (!checkGl) {
       try {
         const c = document.createElement('canvas');
@@ -233,9 +236,13 @@ void main(){
     const blankCube = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_CUBE_MAP, blankCube);
     for (let f = 0; f < 6; f++) gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     const blank3d = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_3D, blank3d);
     gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.bindTexture(gl.TEXTURE_3D, null);
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
 
     let analyser = null;
     let freq = null;
@@ -250,6 +257,29 @@ void main(){
     let lastDraw = 0;
     let size = [0, 0];
     let failed = '';
+    // What the preview has drawn, to tell "it shows" from "the screen stays black" (read back from a few frames).
+    let probes = 0;
+    let lit = false;
+    let lastProbe = null;
+    let contextLost = false;
+    // A phone takes the graphics away now and then (when you switch apps, say). The app makes a new preview then.
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      contextLost = true;
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+    });
+    function probe() {
+      const w = size[0];
+      const h = size[1];
+      const px = new Uint8Array(w * h * 4);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      let max = 0;
+      for (let i = 0; i < px.length; i += 4 * 7) max = Math.max(max, px[i], px[i + 1], px[i + 2]);
+      probes++;
+      if (max > 3) lit = true;
+      lastProbe = { frame, max, error: gl.getError() };
+    }
 
     function compile(type, src) {
       const s = gl.createShader(type);
@@ -491,6 +521,10 @@ void main(){
     }
 
     function draw(now) {
+      if (gl.isContextLost()) {
+        raf = 0;
+        return;
+      }
       raf = requestAnimationFrame(draw);
       if (now - lastDraw < 1000 / FPS - 2) return;
       if (!passes.length) return;
@@ -515,6 +549,13 @@ void main(){
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       const img = passes.filter((p) => p.type === 'image').pop();
       if (img) drawPass(img, t, dt);
+      if (img && (frame < 2 || (frame % 30 === 0 && frame <= 300))) {
+        try {
+          probe();
+        } catch (e) {
+          // reading back is only a check
+        }
+      }
       frame++;
     }
 
@@ -525,6 +566,9 @@ void main(){
         freeShader();
         failed = '';
         frame = 0;
+        probes = 0;
+        lit = false;
+        lastProbe = null;
         started = performance.now();
         if (!shader || (shader.kind && shader.kind !== 'shadertoy')) {
           failed = "Lazy Mixtape Maker draws this one with its own engine, so it can't be previewed here.";
@@ -585,6 +629,21 @@ void main(){
       },
       get error() {
         return failed;
+      },
+      // The graphics were taken away: this preview can't draw any more (make a new one on a fresh canvas).
+      get lost() {
+        return contextLost || gl.isContextLost();
+      },
+      // How the drawing is going, for a message when the screen stays black.
+      diagnostics() {
+        let renderer = '';
+        try {
+          const ext = gl.getExtension('WEBGL_debug_renderer_info');
+          renderer = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
+        } catch (e) {
+          renderer = '';
+        }
+        return { frames: frame, probes, lit, last: lastProbe, renderer, size: [...size], floatBuffers, error: gl.getError(), lost: this.lost };
       },
       get frames() {
         return frame;
