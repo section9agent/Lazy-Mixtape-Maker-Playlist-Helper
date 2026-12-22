@@ -1,3 +1,16 @@
+## Lazy Mixtape Maker Playlist Helper 0.6.10
+
+**Songs in a Lazy Mixtape Maker project are found the way Lazy Mixtape Maker finds them**
+
+- **Fixed: "The project's file for this song wasn't found"** when previewing songs of a project opened on the
+  computer, even though the songs sat in the project's songs folder. The helper only tried the exact path and file
+  name saved in the project. Those can be out of date: a full path from another computer or drive, or a copy in the
+  songs folder with another name (like "Song (2).mp3"). Now, when they don't lead to the file, the helper searches the
+  project's folder (songs folder first) for the same file by its fingerprint, exactly as Lazy Mixtape Maker does when
+  it opens the project. That works whatever the file is called and in either kind of slash.
+- The same search is used for covers, for Save pack and for packing a project's songs for the phone.
+- If a song's file really isn't there, the message says where the helper looked and what to do.
+
 ## Lazy Mixtape Maker Playlist Helper 0.6.9
 
 **What each song's video uses, at a glance, and previews that always play with the song**

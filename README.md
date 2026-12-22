@@ -78,6 +78,8 @@ from YouTube Music or your files, take songs out, drag them into a new order, th
   keeps its songs there (Lazy Mixtape Maker's "copy songs into the project" setting); otherwise they're used where
   they are.
 - Close the project in Lazy Mixtape Maker before saving, or it could save over the changes.
+- The project's songs are found like Lazy Mixtape Maker finds them: by the path saved in the project, then by
+  searching the project's folder (its `songs` folder first) for the same file under any name.
 
 On the phone, **Open session** reads a `.lmm` you copied there, lets you plan the same changes, and
 **Save pack** carries them to the computer. The desktop app asks where the project is, then you press **Save to project**.

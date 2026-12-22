@@ -10,7 +10,7 @@ const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const names = require('../shared/names');
-const LP = require('../shared/lmmproject');
+const ProjectSongs = require('./projectsongs');
 
 const KEEP = 30;   // previews kept in the temporary folder
 
@@ -56,15 +56,13 @@ function toMp3(ffmpeg, src, signal) {
   });
 }
 
-// The file a Lazy Mixtape Maker project uses for one of its songs.
+// The file a Lazy Mixtape Maker project uses for one of its songs (main/projectsongs.js).
 function projectSongFile(projectFile, songId) {
-  const doc = LP.parse(fs.readFileSync(projectFile, 'utf8'));
-  const song = (doc.songs || []).find((s) => String(s.id) === String(songId));
-  if (!song) return null;
-  const base = path.dirname(projectFile);
-  const tries = [song.path, song.relpath && path.resolve(base, song.relpath), song.filename && path.join(base, 'songs', song.filename),
-    song.filename && path.join(base, song.filename)].filter(Boolean);
-  return tries.find((f) => fs.existsSync(f)) || null;
+  try {
+    return ProjectSongs.find(projectFile, songId).file || null;
+  } catch (e) {
+    return null;
+  }
 }
 
 function videoIdOf(url) {
@@ -79,8 +77,21 @@ async function get(track, { ytdlp, ffmpeg, projectFile, signal } = {}) {
     if (!t.path || !fs.existsSync(t.path)) throw new Error('That file is no longer there');
     file = t.path;
   } else if (t.source === 'lmm') {
-    file = projectFile && projectSongFile(projectFile, t.songId);
-    if (!file) throw new Error('The project\'s file for this song wasn\'t found');
+    if (!projectFile) throw new Error('This song is in a Lazy Mixtape Maker project, but the project isn\'t open here, so its file can\'t be found');
+    let r;
+    try {
+      r = ProjectSongs.find(projectFile, t.songId);
+    } catch (e) {
+      throw new Error(`The project ${projectFile} couldn't be read (${e.message})`);
+    }
+    if (!r.song) throw new Error(`This song isn't in the project ${path.basename(projectFile)} any more (it may have been changed in Lazy Mixtape Maker since). Open the project again`);
+    if (!r.file) {
+      const e = new Error(`The song's file wasn't found. The helper looked for ${r.tried.filter((x) => !x.includes('(every song file')).slice(0, 3).join(' and ')}, and searched the project's folder for the same file under any name. Put the song file in the project's songs folder (${path.join(path.dirname(projectFile), 'songs')}), or open the project in Lazy Mixtape Maker and let it find the song`);
+      e.code = 'ENOENT';
+      e.plain = false;
+      throw e;
+    }
+    file = r.file;
   }
   if (file) {
     if (t.convert) return { ...media(await toMp3(ffmpeg, file, signal)), video: false };
