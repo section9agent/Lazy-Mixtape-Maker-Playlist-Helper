@@ -2416,7 +2416,7 @@
   // ---------- the Shaders tab: import visuals the way Lazy Mixtape Maker does ----------
   // On the computer they go straight into Lazy Mixtape Maker's own visuals library. On the phone they wait in the
   // app and travel in the next pack, and the computer adds them to Lazy Mixtape Maker's library when it opens it.
-  const shTab = { view: null, items: [], showing: '' };
+  const shTab = { view: null, items: [], showing: '', item: null };
 
   function shaderView() {
     if (!window.ShaderView || !window.ShaderView.supported()) return null;
@@ -2498,7 +2498,7 @@
       const li = el('li');
       const info = el('div', 'sh-info');
       const name = el('span', 'sh-name', it.name);
-      name.title = 'Show a still of it';
+      name.title = 'Play it here (tap again to close)';
       const badge = el('span', `badge ${it.kind || ''}`, KIND_LABEL[it.kind] || it.kind || '');
       const state = isDesktop
         ? el('span', `sh-state${it.inLmm ? ' in' : ''}`, it.inLmm ? "In Lazy Mixtape Maker's library" : "Not in Lazy Mixtape Maker's library any more")
@@ -2511,6 +2511,7 @@
         if (shTab.showing === it.id) {
           $('shaderPrevBox').classList.add('hidden');
           shTab.showing = '';
+          shaderTabRun();
         }
         vis.loaded = false;
         await refreshShaderList();
@@ -2524,12 +2525,13 @@
     }
   }
 
-  // A still of the visual (visuals only move with a song, in the song's ✎ box).
+  // The visual playing on the Shaders tab, with the stand-in music (with a song, in the song's ✎ box).
   async function showShaderStill(it) {
     const box = $('shaderPrevBox');
     if (shTab.showing === it.id) {
       box.classList.add('hidden');
       shTab.showing = '';
+      shaderTabRun();
       return;
     }
     $('shaderPrevName').textContent = it.name;
@@ -2554,13 +2556,35 @@
       return;
     }
     $('shaderPrevName').textContent = it.name;
-    view.start();
+    shTab.item = it;
+    shaderTabRun();
+    // a couple of seconds in (trails and buffers built up), say so if it draws only black; it keeps playing
     setTimeout(() => {
-      view.stop();   // a couple of seconds in, so trails and buffers have built up
-      const black = blackNote(view);
-      if (black && shTab.showing === it.id) $('shaderPrevName').textContent = `${it.name}: ${black}`;
+      const black = shTab.showing === it.id && blackNote(view);
+      if (black) $('shaderPrevName').textContent = `${it.name}: ${black}`;
     }, 2000);
   }
+
+  // The Shaders tab's preview plays until you close it or pick another; it rests while the tab or the app is out of
+  // sight, and picks up again when you come back.
+  function shaderTabRun() {
+    const v = shTab.view;
+    if (!v || v.lost) return;
+    const seen = !!shTab.showing && !$('page-shaders').classList.contains('hidden') && document.visibilityState !== 'hidden';
+    if (seen) v.start();
+    else v.stop();
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' || !shTab.showing) return shaderTabRun();
+    // Android can take the graphics away while the app is in the background: draw it again.
+    setTimeout(() => {
+      if (shTab.view && shTab.view.lost && shTab.item && shTab.showing === shTab.item.id) {
+        const it = shTab.item;
+        shTab.showing = '';
+        guard(() => showShaderStill(it), null, 'show the visual again');
+      } else shaderTabRun();
+    }, 300);
+  });
 
   $('btnImportShaders').addEventListener('click', () => guard(async () => {
     const prog = popup.start('Importing visuals', ['Reading the files', 'Checking the code'], { done: 'Visuals imported' });
@@ -2710,6 +2734,7 @@
   document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => {
     document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
     document.querySelectorAll('.tabpage').forEach((pg) => pg.classList.toggle('hidden', pg.id !== `page-${tab.dataset.tab}`));
+    shaderTabRun();
     if (tab.dataset.tab === 'shaders') guard(refreshShaderList, null, 'list the imported visuals');
   }));
 

@@ -173,6 +173,9 @@ is turned away with the pass, line and reason, and a visual Lazy Mixtape Maker a
 - **Phone:** imported visuals can be picked for songs at once and ride along in the next **Save pack**. Opening that
   pack in the desktop app adds them to Lazy Mixtape Maker's library, where every mix can use them.
 
+Tap a Shadertoy visual's name on the list to play it there, to a stand-in beat, until you tap it again or pick
+another. It rests while you're on another tab or away from the app. MilkDrop presets play in a song's ✎ box.
+
 ### Pictures of the visuals
 
 The visual picker in a song's ✎ box shows a small picture beside each visual. Lazy Mixtape Maker's own Shadertoy

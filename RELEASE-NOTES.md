@@ -1,3 +1,14 @@
+## Lazy Mixtape Maker Playlist Helper 0.7.6
+
+**Shaders tab previews keep playing** (plus the faster phone pack saving from 0.7.5)
+
+- **Tapping a visual's name on the Shaders tab (both apps) plays it until you tap it again or pick another.** Before,
+  it played for 2 seconds and then froze on that frame. It moves to the same stand-in beat the pictures are made
+  with; with a real song, it's the song's ✎ box as before.
+- It rests while you're on another tab or the app is put away, and picks up again when you come back (on the phone,
+  it's drawn again if Android took the graphics away meanwhile).
+- MilkDrop presets still play in a song's ✎ box only.
+
 ## Lazy Mixtape Maker Playlist Helper 0.7.5
 
 **Saving a pack on the phone keeps going with the screen off, and is much faster**
