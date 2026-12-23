@@ -273,7 +273,10 @@
   // labelReads: a file that can't be read while packing names its song.
   // onCheck(done, total, track): progress while each file is checked. Files that can't be read are left out of
   // the pack and come back in `unreadable` ([{ track, clip, error }]) instead of stopping the whole pack.
-  async function pack(session, files, Session, onProgress, { visuals = '', onCheck = null, labelReads = false } = {}) {
+  // build: false leaves the zip unwritten and returns its plan instead (entries in order, each one's place, the
+  // pack's size and the date stamp to use), so the phone app can have the file written outside the web page.
+  // check(src): what reading a file to see it's still there means (default: read its start and end).
+  async function pack(session, files, Session, onProgress, { visuals = '', onCheck = null, labelReads = false, build = true, check = probe } = {}) {
     const tracks = session.tracks.map((t) => ({ ...t, clip: t.clip ? { ...t.clip } : t.clip }));
     const entries = [];
     const missing = [];
@@ -320,7 +323,7 @@
       const e = checks[c];
       if (onCheck) onCheck(c, checks.length, e.track);
       try {
-        await probe(e.blob);
+        await check(e.blob);
       } catch (err) {
         unreadable.push({ track: e.track, clip: !!e.clip, error: err });
         entries.splice(entries.indexOf(e), 1);
@@ -341,11 +344,34 @@
     entries.unshift(...coverEntries(Session.parse(text)));
     entries.unshift({ name: SESSION_ENTRY, blob: new Blob([text], { type: 'application/json' }) });
     const at = new Map();
-    const blob = await buildZip(entries, onProgress, at);
+    let blob = null;
+    let plan = null;
+    if (build) blob = await buildZip(entries, onProgress, at);
+    else plan = zipLayout(entries, at);
     const places = new Map();
     for (const t of tracks) if (t.packed && at.has(t.packed)) places.set(key(t), at.get(t.packed));
     for (const t of tracks) if (t.clip && t.clip.packed && at.has(t.clip.packed)) places.set(clipKey(t), at.get(t.clip.packed));
-    return { blob, packed: n, clips, missing, places, unreadable };
+    return { blob, plan, packed: n, clips, missing, places, unreadable };
+  }
+
+  // Where buildZip would put each entry, without reading a byte: { entries, size, time, date }. places gets entry
+  // name -> { start, size } as buildZip gives it.
+  function zipLayout(entries, places) {
+    const enc = new TextEncoder();
+    const now = dosTime(new Date());
+    let offset = 0;
+    let cd = 0;
+    for (const e of entries) {
+      const name = enc.encode(e.name);
+      const size = e.blob.size;
+      if (offset + 30 + name.length + size > LIMIT) {
+        throw new Error('These songs add up to more than 4 GB, which is too big for one pack. Send the mix in two parts, or leave the biggest songs out.');
+      }
+      if (places) places.set(e.name, { start: offset + 30 + name.length, size });
+      offset += 30 + name.length + size;
+      cd += 46 + name.length;
+    }
+    return { entries, size: offset + cd + 22, time: now.time, date: now.date };
   }
 
   // ---------- zip reading (on the phone, to open a pack it saved or was sent) ----------
@@ -391,7 +417,9 @@
       let data = blob.slice(start, start + csize);
       if (method === 8) {
         if (typeof DecompressionStream === 'undefined') continue;
-        data = await new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+        // (a file read through the phone's own code has no stream(): read the packed bytes first)
+        const raw = data.stream ? data.stream() : new Blob([await data.arrayBuffer()]).stream();
+        data = await new Response(raw.pipeThrough(new DecompressionStream('deflate-raw'))).blob();
       } else if (method !== 0) continue;
       out.push({ name, size, crc, blob: data, start: method === 0 ? start : -1 });
     }
@@ -456,5 +484,5 @@
     return Math.max(1, Math.round(bytes / 1e3)) + ' KB';
   }
 
-  return { EXT, SESSION_ENTRY, SONG_DIR, CLIP_DIR, VISUALS_ENTRY, safeClipEntry, clipEntryName, clipKey, COVER_DIR, COVER_ENTRY, LIMIT, coverEntries, mergeCovers, b64ToBytes, bytesToB64, crcUpdate, crcOfBlob, bytesOf, lazyJoin, entryName, safeSongEntry, buildZip, pack, readZip, unpackLazy, isZip, key, sizeText };
+  return { EXT, SESSION_ENTRY, SONG_DIR, CLIP_DIR, VISUALS_ENTRY, safeClipEntry, clipEntryName, clipKey, COVER_DIR, COVER_ENTRY, LIMIT, coverEntries, mergeCovers, b64ToBytes, bytesToB64, crcUpdate, crcOfBlob, bytesOf, lazyJoin, zipLayout, probe, entryName, safeSongEntry, buildZip, pack, readZip, unpackLazy, isZip, key, sizeText };
 });

@@ -1,3 +1,21 @@
+## Lazy Mixtape Maker Playlist Helper 0.7.5
+
+**Saving a pack on the phone keeps going with the screen off, and is much faster**
+
+- **Save pack (phone)**: the pack is now written by the app's own Android code, not its web page. The web page had to
+  pass every song through as text, and Android slows it right down, or pauses it, when the screen is off or you
+  switch apps, so a big pack could sit at the same spot all night. Now the songs are read and written directly, and
+  the notification counts the megabytes up even while the screen is off. The pack is byte for byte the same file as
+  before, so the computer opens it as it always has.
+- **Opening a pack (phone)**: Open session now uses Android's own file picker. A pack the app saved itself opens
+  without copying anything; songs in any other pack (from the computer, say) are copied into the app by its own
+  code, in one go.
+- **A stopped save can't lose anything**: the new pack is written beside the old one and only takes its place, in one
+  step, once it's whole. A save cut short leaves the old pack and every song as they were, and the half-written file
+  is cleared on the next start. If the app is closed right at the moment the new pack takes the old one's place, the
+  next start sees that and plays the songs from the new pack.
+- Songs you add from the phone are still copied into the app the old way.
+
 ## Lazy Mixtape Maker Playlist Helper 0.7.4
 
 **Save progress on the phone, and auto save on both apps** (plus the visual pictures from 0.7.3)

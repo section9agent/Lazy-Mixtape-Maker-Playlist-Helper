@@ -267,6 +267,16 @@ time a job starts, Android 13 and later ask whether the app may show notificatio
 going; you just won't see the notifications (you can turn them on later in Android's settings for the app). If a pack
 is saved while you're away, the share menu opens when you come back, since Android only opens it over the app itself.
 
+Saving a pack, and copying the songs out of a pack you open, are done by the app's own Android code rather than its
+web page (since 0.7.5). Android slows a web page right down, or pauses it, while the screen is off or another app is in
+front, and the page had to pass every song through as text, so a big pack could sit at the same spot all night. Now
+the files are read and written directly, on their own, and the notification shows the megabytes as they go. The few
+steps after that (clearing the app's song copies, the share menu) happen when you come back to the app.
+
+A save that's cut short can't cost you a pack or songs: the new pack is written beside the old one as
+"<name>.lmmpack.saving" and only takes the old one's place in one step once it's whole. If the app is closed at just
+that moment, it sorts it out the next time it starts. Songs you add to the app are still copied into it the old way.
+
 ## Duplicates
 
 **Check for duplicates** (above the tracklist) lists songs that are in the list more than once and why: the same file,

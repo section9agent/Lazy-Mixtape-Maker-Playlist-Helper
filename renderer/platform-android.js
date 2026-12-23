@@ -346,6 +346,85 @@
     return uri;
   }
 
+  // ---------- big file work done by the app itself, not this page (0.7.5) ----------
+  // Android slows this page right down, or stops it, while the screen is off or another app is in front, and
+  // everything the page writes has to pass through as text. So saving a pack, and copying songs out of a pack,
+  // are handed to the app's own code (BackgroundWorkPlugin.java), which keeps going on its own and moves the
+  // progress notification itself. The page only plans the work and tidies up after it.
+  const BW = P.BackgroundWork || null;
+  const hasNative = (m) => !!(BW && P.Filesystem && typeof BW[m] === 'function');
+  const notThere = (e) => !!e && (e.code === 'UNIMPLEMENTED' || /not implemented/i.test(String(e.message || e)));
+  const fileWatch = new Set();
+  if (BW && typeof BW.addListener === 'function') {
+    try {
+      const h = BW.addListener('fileProgress', (e) => { for (const w of fileWatch) w(Number(e.done) || 0, Number(e.total) || 0); });
+      if (h && h.catch) h.catch(() => {});
+    } catch (e) { /* no progress from the app's own code: the popup just waits */ }
+  }
+  async function nativeJob(method, args, onProgress) {
+    if (onProgress) fileWatch.add(onProgress);
+    try {
+      return await BW[method](args);
+    } finally {
+      if (onProgress) fileWatch.delete(onProgress);
+    }
+  }
+  // What the app's own code says went wrong, in words for the person.
+  function nativeError(e, what) {
+    const m = String((e && e.message) || e || '');
+    if (e && e.code === 'NOSPACE') return new Error(`The phone ran out of space while ${what}. Free some space, then try again.`);
+    if (e && e.code === 'STOPPED') return new Error(`It stopped before ${what} was finished. Nothing you saved before was changed, so try again.`);
+    return new Error(m.replace(/^READ:[^:]*:/, '') || `Something went wrong while ${what}`);
+  }
+
+  // A file the phone's own picker gave (a content:// address), read through the app's own code. It behaves like
+  // a Blob for what the pack reader needs (size, slice, arrayBuffer, text); nothing is read until asked.
+  // Small reads (a pack's table of contents, its covers) come from one bigger read kept for a moment.
+  const uriWindow = { uri: '', start: 0, bytes: null };
+  async function readUri(info, at, n) {
+    const WIN = 2 * 1024 * 1024;
+    const w = uriWindow;
+    if (n <= 256 * 1024) {
+      if (!(w.uri === info.uri && w.bytes && at >= w.start && at + n <= w.start + w.bytes.length)) {
+        const len = Math.min(WIN, Number(info.size) - at);
+        const r = await BW.readPart({ uri: info.uri, offset: at, length: len });
+        Object.assign(w, { uri: info.uri, start: at, bytes: Pack.b64ToBytes(r.data || '') });
+      }
+      return w.bytes.subarray(at - w.start, at - w.start + n);
+    }
+    const r = await BW.readPart({ uri: info.uri, offset: at, length: n });
+    return Pack.b64ToBytes(r.data || '');
+  }
+
+  function uriFile(info, from = 0, to = Number(info.size)) {
+    const size = Math.max(0, to - from);
+    return {
+      uri: info.uri, name: info.name || '', type: info.type || '', size, start: from,
+      slice(a = 0, b = size) {
+        const at = (v) => Math.min(size, Math.max(0, v < 0 ? size + v : v));
+        const aa = at(a);
+        return uriFile(info, from + aa, from + Math.max(aa, at(b)));
+      },
+      async bytes() {
+        const out = new Uint8Array(size);
+        const STEP = 6 * 1024 * 1024;
+        for (let off = 0; off < size; off += STEP) {
+          const n = Math.min(STEP, size - off);
+          const b = await readUri(info, from + off, n);
+          if (b.length !== n) throw new Error('The file is shorter than the phone said');
+          out.set(b, off);
+        }
+        return out;
+      },
+      async arrayBuffer() {
+        return (await this.bytes()).buffer;
+      },
+      async text() {
+        return new TextDecoder('utf-8').decode(await this.bytes());
+      },
+    };
+  }
+
 
   // ---------- songs kept on the phone ----------
   // Android may close the app in the background (say, while you look something up in another app) and reload it
@@ -510,8 +589,9 @@
     const k = keptIndex()[key];
     if (!k || !P.Filesystem) return null;
     const base = { lazy: true, size: k.size, type: k.type || '', name: k.name || '' };
-    if (k.pack) return { ...base, read: (a, b) => readBytes('DOCUMENTS', k.pack, k.start + a, Math.min(b, k.size) - a) };
-    return { ...base, read: (a, b) => readBytes('DATA', k.path, a, Math.min(b, k.size) - a) };
+    // (where: the file and the place in it, for the app's own code to read it directly)
+    if (k.pack) return { ...base, where: { directory: 'DOCUMENTS', path: k.pack, offset: k.start }, read: (a, b) => readBytes('DOCUMENTS', k.pack, k.start + a, Math.min(b, k.size) - a) };
+    return { ...base, where: { directory: 'DATA', path: k.path, offset: 0 }, read: (a, b) => readBytes('DATA', k.path, a, Math.min(b, k.size) - a) };
   }
 
   // Something the player can play for a kept song. A private copy streams from the app's storage; a song inside
@@ -616,15 +696,50 @@
     return n;
   }
 
+  // A save of a pack in progress: noted before the new pack takes the old one's place, so that if the app is
+  // closed at just that moment, the next start can still tell whether the songs now sit in the new pack.
+  const PENDING_KEY = 'lmmh-pack-pending';
+  let packWriting = false;   // a pack is being written right now (start-up tidying leaves it alone)
+
+  async function finishCutShortSave() {
+    let p = null;
+    try {
+      p = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null');
+    } catch (e) { /* unreadable: nothing to finish */ }
+    if (!p || !p.rel || !Array.isArray(p.places)) {
+      localStorage.removeItem(PENDING_KEY);
+      return;
+    }
+    try {
+      // Is the pack in Documents the new one (its size, and the date stamp written into it), or still the old?
+      const st = await P.Filesystem.stat({ path: p.rel, directory: 'DOCUMENTS' });
+      if (Number(st.size) === p.packSize) {
+        const end = await readBytes('DOCUMENTS', p.rel, p.packSize - 22, 22);
+        const ev = new DataView(end.buffer, end.byteOffset, 22);
+        const first = await readBytes('DOCUMENTS', p.rel, ev.getUint32(16, true) + 12, 4);
+        const fv = new DataView(first.buffer, first.byteOffset, 4);
+        if (ev.getUint32(0, true) === 0x06054b50 && fv.getUint16(0, true) === p.time && fv.getUint16(2, true) === p.date) {
+          await adoptPack(p.rel, p.packSize, new Map(p.places));
+        }
+      }
+    } catch (e) {
+      // the old pack is still there as it was, and the songs still point into it
+    }
+    localStorage.removeItem(PENDING_KEY);
+  }
+
   // At start-up: copies nothing uses, a pack shared from the app's cache last time, a save that was cut short.
   async function tidyUp() {
+    if (packWriting) return;
+    if (hasNative('tidyPacks')) await BW.tidyPacks({ directory: 'DOCUMENTS', path: KEEP_DIR }).catch(() => {});
+    await finishCutShortSave();
     await pruneKept();
     await clearOldCachePacks();
     try {
       const list = await P.Filesystem.readdir({ path: KEEP_DIR, directory: 'DOCUMENTS' });
       for (const f of list.files || []) {
         const name = typeof f === 'string' ? f : f.name;
-        if (/\.saving$/.test(name)) await P.Filesystem.deleteFile({ path: `${KEEP_DIR}/${name}`, directory: 'DOCUMENTS' }).catch(() => {});
+        if (/\.saving$/.test(name) && !packWriting) await P.Filesystem.deleteFile({ path: `${KEEP_DIR}/${name}`, directory: 'DOCUMENTS' }).catch(() => {});
       }
     } catch (e) {
       // no packs saved yet
@@ -686,6 +801,96 @@
     }
   }
 
+  // Is each song file the app keeps still there? (One look by the app's own code, instead of reading every file.)
+  async function nativeMissing(files) {
+    const srcs = [...files.values()].filter((f) => f && f.where);
+    if (!srcs.length) return new Set();
+    const r = await BW.checkFiles({ files: srcs.map((f) => ({ directory: f.where.directory, path: f.where.path, size: f.where.offset + f.size })) });
+    return new Set((r.bad || []).map((i) => srcs[Number(i)]));
+  }
+  function nativeCheck(src, bad) {
+    if (!src.where) return Pack.probe(src);
+    if (bad.has(src)) {
+      throw new Error(src.where.directory === 'DOCUMENTS'
+        ? `The pack it was saved in (${src.where.path.split('/').pop()}) isn't on the phone any more, or was changed`
+        : "The app's own copy of it is gone");
+    }
+    return Promise.resolve();
+  }
+
+  // Saves the planned pack with the app's own code. The few small parts (the playlist, covers, visuals) and any
+  // song the app has no copy of yet go into one temporary file first; everything else is read where it is.
+  // Returns what keepPack returns, plus the pack's size.
+  async function keepPackNative(name, res, onSave, onParts) {
+    const plan = res.plan;
+    const PARTS = 'pack-parts.tmp';
+    const loose = plan.entries.filter((e) => !e.blob.where);
+    const at = new Map();
+    let off = 0;
+    const pieces = [];
+    for (const e of loose) {
+      at.set(e, off);
+      off += e.blob.size;
+      pieces.push(e.blob.lazy ? new Blob([await e.blob.read(0, e.blob.size)]) : e.blob);
+    }
+    const list = plan.entries.map((e) => (e.blob.where
+      ? { name: e.name, directory: e.blob.where.directory, path: e.blob.where.path, offset: e.blob.where.offset, length: e.blob.size }
+      : { name: e.name, directory: 'CACHE', path: PARTS, offset: at.get(e), length: e.blob.size }));
+    const songOf = (entry) => {
+      const e = plan.entries.find((x) => x.name === entry);
+      return e && e.track ? e : null;
+    };
+    const readFailed = (err) => {
+      const e = err && err.code === 'READ' && songOf(err.data && err.data.entry);
+      if (!e) return null;
+      const why = new Error(String(err.message || 'it could not be read'));
+      return e.clip ? Pr.songError(e.track, 'read the video clip picked for', why, 'phone') : Pr.songError(e.track, 'read', why, 'phone');
+    };
+    packWriting = true;
+    try {
+      try {
+        await writeBig('CACHE', PARTS, new Blob(pieces), onParts);
+      } catch (e) {
+        throw e && e.plain ? e : Pr.fileError(name, 'make the pack', e, 'phone');
+      }
+      const args = { entries: list, time: plan.time, date: plan.date, size: plan.size };
+      const rel = `${KEEP_DIR}/${name}`;
+      let documents = true;
+      try {
+        const perm = await P.Filesystem.checkPermissions().catch(() => null);
+        if (perm && perm.publicStorage && perm.publicStorage !== 'granted') {
+          const asked = await P.Filesystem.requestPermissions().catch(() => null);
+          if (!asked || asked.publicStorage !== 'granted') documents = false;
+        }
+      } catch (e) {
+        documents = false;
+      }
+      if (documents) {
+        localStorage.setItem(PENDING_KEY, JSON.stringify({ rel, packSize: plan.size, time: plan.time, date: plan.date, places: [...res.places] }));
+        try {
+          const r = await nativeJob('writePack', { ...args, out: { directory: 'DOCUMENTS', path: rel }, note: `Saving "${name}"` }, onSave);
+          return { uri: r.uri, kept: `Documents/${rel}`, rel, size: Number(r.size) };
+        } catch (e) {
+          localStorage.removeItem(PENDING_KEY);   // the old pack (if any) is untouched
+          const song = readFailed(e);
+          if (song) throw song;
+          if (e && (e.code === 'NOSPACE' || e.code === 'STOPPED')) throw nativeError(e, 'saving the pack');
+          // Documents wouldn't take it: the pack goes in the app's cache and is only shared
+        }
+      }
+      await clearOldCachePacks();
+      try {
+        const r = await nativeJob('writePack', { ...args, out: { directory: 'CACHE', path: name }, note: `Saving "${name}"` }, onSave);
+        return { uri: r.uri, kept: '', size: Number(r.size) };
+      } catch (e) {
+        throw readFailed(e) || Pr.fileError(name, 'save', nativeError(e, 'saving the pack'), 'phone');
+      }
+    } finally {
+      packWriting = false;
+      P.Filesystem.deleteFile({ path: PARTS, directory: 'CACHE' }).catch(() => {});
+    }
+  }
+
   // "Save pack": the playlist and the phone's own song files, packed into one file, saved on the phone,
   // then handed to Android's share menu.
   async function sendToDesktop(session, say, progress) {
@@ -708,8 +913,16 @@
     const lib = await visualStore();
     const mb = (n) => (n / 1048576).toFixed(n < 1048576 * 10 ? 1 : 0);
     let res;
+    // The app's own code writes the pack (see "big file work" above); the page only plans it.
+    const native = !!(P.Filesystem && P.Share && hasNative('writePack'));
+    const files = allFiles(session.tracks);
+    let bad = new Set();
+    if (native) {
+      prog.step(0);
+      bad = await nativeMissing(files).catch(() => new Set());
+    }
     try {
-      res = await Pack.pack(session, allFiles(session.tracks), S, (done, total) => {
+      res = await Pack.pack(session, files, S, (done, total) => {
         prog.step(1);
         prog.set(done, total, `${mb(done)} of ${mb(total)} MB`);
         const pct = Math.floor((done / Math.max(total, 1)) * 100);
@@ -719,7 +932,9 @@
         }
       }, {
         visuals: lib.shaders.length ? V.makeBackup(lib.shaders, lib.media) : '',
-        labelReads: true,
+        labelReads: !native,
+        build: !native,
+        check: native ? (src) => nativeCheck(src, bad) : undefined,
         onCheck: (done, total, t) => {
           prog.step(0);
           prog.set(done, total, t ? Pr.songName(t) : '');
@@ -733,7 +948,8 @@
         ? `Left out of the pack: ${Pr.clipText(u.track)}. ${Pr.plain(u.error, 'phone').replace(/\.?$/, '.')} Pick the clip again in the song's ✎ box.`
         : `Left out of the pack: ${Pr.songText(u.track, 'phone')}. ${String(Pr.plain(u.error, 'phone')).replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, '.')} Add the song again from the phone and save the pack again.`, 'err');
     }
-    if (devices.length) log(`Packing ${res.packed} song file${res.packed === 1 ? '' : 's'} from this phone (${Pack.sizeText(res.blob.size)}).`);
+    const planned = native ? res.plan.size : res.blob.size;
+    if (devices.length) log(`Packing ${res.packed} song file${res.packed === 1 ? '' : 's'} from this phone (${Pack.sizeText(planned)}).`);
     if (res.clips) log(`Packing ${res.clips} video clip${res.clips === 1 ? '' : 's'} picked for songs.`);
     const lostClips = res.missing.filter((t) => t.missingClip);
     res.missing = res.missing.filter((t) => !t.missingClip);
@@ -750,20 +966,26 @@
       return name;
     }
     last = -1;
-    prog.step(2);
-    const { uri, kept, rel } = await keepPack(name, res.blob, (done, total) => {
+    const onSave = (done, total) => {
+      prog.step(2);
       prog.set(done, total, `${mb(done)} of ${mb(total)} MB`);
       const pct = Math.floor((done / Math.max(total, 1)) * 100);
-      if (res.blob.size > 8e6 && pct >= last + 20) {
+      if (planned > 8e6 && pct >= last + 20) {
         last = pct;
         log(`Saving the pack… ${pct}%`);
       }
-    });
+    };
+    prog.step(native ? 1 : 2);
+    const { uri, kept, rel, size } = native
+      ? await keepPackNative(name, res, onSave, (done, total) => prog.set(done, total, `${mb(done)} of ${mb(total)} MB`))
+      : await keepPack(name, res.blob, onSave);
+    const packSize = size || planned;
     log(kept ? `Saved on this phone in ${kept}.` : "This phone didn't allow saving to Documents, so the pack is only shared.", kept ? 'good' : 'err');
     prog.step(3);
     if (rel) {
       // The pack is the one place the songs need to be now: play them from it, and delete the app's own copies.
-      const freed = await adoptPack(rel, res.blob.size, res.places);
+      const freed = await adoptPack(rel, packSize, res.places);
+      localStorage.removeItem(PENDING_KEY);
       const pruned = await pruneKept(session.tracks);
       if (freed + pruned) log(`Cleared ${freed + pruned} song cop${freed + pruned === 1 ? 'y' : 'ies'} the app was keeping while you worked. The songs now play from the pack you saved.`);
     }
@@ -785,7 +1007,18 @@
 
   // Opens anything the phone was given: a song pack, a session, or a Lazy Mixtape Maker project.
   async function openAnything(progress) {
-    const [f] = await pick('*/*', false);
+    // Android's own picker gives the app a file it can read directly (fast, and on its own when the screen is off).
+    let f = null;
+    if (hasNative('pickFile')) {
+      try {
+        const r = await BW.pickFile({});
+        if (!r || r.cancelled) return null;
+        if (r.uri && Number(r.size) >= 0) f = uriFile(r);
+      } catch (e) {
+        if (!notThere(e)) throw Pr.fileError('the file', 'open', e, 'phone');
+      }
+    }
+    if (!f) [f] = await pick('*/*', false);
     if (!f) return null;
     try {
       return await openPicked(f, progress || NO_PROGRESS);
@@ -807,22 +1040,57 @@
       // until you save a pack here.
       const rel = await ownPack(f);
       const inPack = new Map();
+      // A file from Android's own picker: its songs are copied by the app's own code, all in one go.
+      const viaApp = !!f.uri && hasNative('copyParts');
+      const toCopy = [];
+      const take = (k, song, name) => {
+        if (viaApp && song.uri) {
+          if (!toCopy.some((c) => c.key === k)) toCopy.push({ key: k, song, name });
+        } else remember(k, song, name);
+      };
       for (const t of session.tracks) {
         if ((t.source !== 'device' && t.source !== 'lmm') || !t.packed || !songs.has(t.packed)) continue;
         if (rel && places.has(t.packed)) {
-          picked.set(Pack.key(t), songs.get(t.packed));
+          if (!f.uri) picked.set(Pack.key(t), songs.get(t.packed));
           inPack.set(Pack.key(t), places.get(t.packed));
-        } else remember(Pack.key(t), songs.get(t.packed), t.filename || t.packed);
+        } else take(Pack.key(t), songs.get(t.packed), t.filename || t.packed);
       }
       // the video clips picked for songs, the same way
       for (const t of session.tracks) {
         if (t.visual !== '@clip' || !t.clip || !t.clip.packed || !songs.has(t.clip.packed)) continue;
         const k = Pack.clipKey(t);
-        if (inPack.has(k) || picked.has(k)) continue;
+        if (inPack.has(k) || picked.has(k) || toCopy.some((c) => c.key === k)) continue;
         if (rel && places.has(t.clip.packed)) {
-          picked.set(k, songs.get(t.clip.packed));
+          if (!f.uri) picked.set(k, songs.get(t.clip.packed));
           inPack.set(k, places.get(t.clip.packed));
-        } else remember(k, songs.get(t.clip.packed), t.clip.filename || t.clip.packed);
+        } else take(k, songs.get(t.clip.packed), t.clip.filename || t.clip.packed);
+      }
+      if (toCopy.length) {
+        prog.step(1);
+        const have = keptIndex();
+        const need = toCopy.filter((c) => !(have[c.key] && have[c.key].size === c.song.size));
+        const items = need.map((c) => ({ offset: c.song.start, length: c.song.size, directory: 'DATA', path: keptName(c.key, c.name) }));
+        const total = need.reduce((n, c) => n + c.song.size, 0);
+        if (need.length) {
+          prog.set(0, total, `${need.length} song file${need.length === 1 ? '' : 's'}`);
+          try {
+            const r = await nativeJob('copyParts', { uri: f.uri, items, note: 'Copying the songs from the pack' }, (done, all) => {
+              let at = 0;
+              let n = 0;
+              while (n < need.length && at + need[n].song.size <= done) at += need[n++].song.size;
+              prog.set(done, all, need[Math.min(n, need.length - 1)].name);
+            });
+            const idx = keptIndex();
+            need.forEach((c, i) => {
+              idx[c.key] = { path: items[i].path, uri: (r.uris || [])[i] || '', name: c.name, size: c.song.size, type: '' };
+            });
+            setKeptIndex(idx);
+            note(`Kept ${need.length} file${need.length === 1 ? '' : 's'} from the pack on this phone until you save a pack, so the songs play even after the app is closed.`, 'good');
+          } catch (e) {
+            note(`Couldn't copy the songs out of "${f.name}" (a file on the phone): ${nativeError(e, 'copying the songs').message.replace(/\.$/, '')}. The playlist is open, but its songs can't play on this phone until you open the pack again.`, 'err');
+          }
+        }
+        prog.set(total, total, '');
       }
       if (inPack.size) {
         const idx = keptIndex();

@@ -1,16 +1,37 @@
 package app.lazymixtapemaker.playlisthelper;
 
 import android.Manifest;
+import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.os.ParcelFileDescriptor;
+import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.webkit.WebView;
+import androidx.activity.result.ActivityResult;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONObject;
 
 // Lets the web part of the app say "I'm busy" (keep running in the background, with a progress notification),
 // "I'm done" (a finished notification) and ask once for permission to show notifications (Android 13 and later).
@@ -89,6 +110,289 @@ public class BackgroundWorkPlugin extends Plugin {
     private void askedNotify(PluginCall call) {
         JSObject r = new JSObject();
         r.put("granted", !needsAsking());
+        call.resolve(r);
+    }
+
+    // ---------- the file work of song packs (see PackFiles) ----------
+    // One job at a time, on its own thread, so it keeps going whatever the web page is doing.
+    private final ExecutorService files = Executors.newSingleThreadExecutor();
+    private volatile boolean stopFiles = false;
+
+    // The same folders the Filesystem plugin uses for these names.
+    private File dirOf(String name) {
+        Context c = getContext();
+        if ("DOCUMENTS".equals(name)) return Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
+        if ("CACHE".equals(name)) return c.getCacheDir();
+        return c.getFilesDir();   // DATA
+    }
+
+    private File fileOf(String dir, String path) throws IOException {
+        if (path == null || path.isEmpty() || path.contains("..")) throw new IOException("Not a usable file name");
+        return new File(dirOf(dir), path);
+    }
+
+    // Progress for the page (when it's listening) and for the notification (always), not too often.
+    private PackFiles.Progress progress(String job, String note) {
+        final long[] lastPage = {0};
+        final long[] lastNote = {0};
+        return (done, total) -> {
+            long now = System.currentTimeMillis();
+            if (now - lastPage[0] > 400 || done >= total) {
+                lastPage[0] = now;
+                JSObject e = new JSObject();
+                e.put("job", job);
+                e.put("done", done);
+                e.put("total", total);
+                notifyListeners("fileProgress", e);
+            }
+            if (note != null && (now - lastNote[0] > 1500 || done >= total)) {
+                lastNote[0] = now;
+                WorkNotes.progress = (int) (total > 0 ? done * 1000 / total : 0);
+                WorkNotes.max = 1000;
+                WorkNotes.text = note + ": " + mb(done) + " of " + mb(total) + " MB";
+                WorkNotes.update(getContext());
+            }
+            return !stopFiles;
+        };
+    }
+
+    private static String mb(long n) {
+        double v = n / 1048576.0;
+        return v < 10 ? String.format(java.util.Locale.US, "%.1f", v) : String.format(java.util.Locale.US, "%,d", Math.round(v));
+    }
+
+    private void failed(PluginCall call, Exception e) {
+        String m = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        if (e instanceof PackFiles.Stopped) call.reject(m, "STOPPED");
+        else if (m.contains("ENOSPC") || m.toLowerCase(java.util.Locale.US).contains("no space")) call.reject("The phone is out of space", "NOSPACE");
+        else if (m.startsWith("READ:")) {
+            // READ:<entry name>:<why>
+            int at = m.indexOf(':', 5);
+            JSObject d = new JSObject();
+            d.put("entry", at > 0 ? m.substring(5, at) : "");
+            call.reject(at > 0 ? m.substring(at + 1) : m, "READ", d);
+        } else call.reject(m, "FAILED");
+    }
+
+    @PluginMethod
+    public void stopFiles(PluginCall call) {
+        stopFiles = true;
+        call.resolve();
+    }
+
+    // Writes a song pack: entries [{ name, directory, path, offset, length }] in that order, to out ({ directory,
+    // path }) as "<path>.saving", then puts it in place of the old pack in one step. Nothing replaces a good pack
+    // until the new one is whole.
+    @PluginMethod
+    public void writePack(PluginCall call) {
+        stopFiles = false;
+        files.execute(() -> {
+            File saving = null;
+            try {
+                JSObject out = call.getObject("out");
+                JSArray list = call.getArray("entries");
+                List<PackFiles.Entry> entries = new ArrayList<>();
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject e = list.getJSONObject(i);
+                    File f = fileOf(e.getString("directory"), e.getString("path"));
+                    entries.add(new PackFiles.Entry(e.getString("name"), f, e.getLong("offset"), e.getLong("length")));
+                }
+                File target = fileOf(out.getString("directory"), out.getString("path"));
+                saving = new File(target.getPath() + ".saving");
+                long size = PackFiles.writeZip(saving, entries, call.getData().optInt("time", 0), call.getData().optInt("date", 0x21), progress("pack", call.getString("note")));
+                long expect = call.getData().optLong("size", -1L);
+                if (expect >= 0 && size != expect) throw new IOException("The pack came out a different size than planned (" + size + " instead of " + expect + ")");
+                PackFiles.replace(saving, target);
+                JSObject r = new JSObject();
+                r.put("size", size);
+                r.put("uri", Uri.fromFile(target).toString());
+                call.resolve(r);
+            } catch (Exception e) {
+                if (saving != null) saving.delete();
+                failed(call, e);
+            }
+        });
+    }
+
+    // Copies parts of a file the phone picked (a content:// address) into the app's own files, as separate files:
+    // items [{ offset, length, directory, path }]. Answers { uris } in the same order.
+    @PluginMethod
+    public void copyParts(PluginCall call) {
+        stopFiles = false;
+        files.execute(() -> {
+            try {
+                Uri uri = Uri.parse(call.getString("uri"));
+                JSArray list = call.getArray("items");
+                long total = 0;
+                for (int i = 0; i < list.length(); i++) total += list.getJSONObject(i).getLong("length");
+                long[] done = {0};
+                PackFiles.Progress p = progress("copy", call.getString("note"));
+                JSArray uris = new JSArray();
+                ContentResolver cr = getContext().getContentResolver();
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject it = list.getJSONObject(i);
+                    File to = fileOf(it.getString("directory"), it.getString("path"));
+                    long off = it.getLong("offset");
+                    long len = it.getLong("length");
+                    try (ParcelFileDescriptor pfd = cr.openFileDescriptor(uri, "r")) {
+                        if (pfd == null) throw new IOException("The phone wouldn't open the file");
+                        try (FileInputStream in = new FileInputStream(pfd.getFileDescriptor())) {
+                            try {
+                                in.getChannel().position(off);
+                            } catch (Exception seekFailed) {
+                                PackFiles.skipFully(in, off);
+                            }
+                            PackFiles.copy(in, to, len, p, done, total);
+                        }
+                    }
+                    uris.put(Uri.fromFile(to).toString());
+                }
+                JSObject r = new JSObject();
+                r.put("uris", uris);
+                call.resolve(r);
+            } catch (Exception e) {
+                failed(call, e);
+            }
+        });
+    }
+
+    // A few bytes of a picked file, as base64 (to read a pack's table of contents).
+    @PluginMethod
+    public void readPart(PluginCall call) {
+        files.execute(() -> {
+            try {
+                Uri uri = Uri.parse(call.getString("uri"));
+                long off = call.getData().optLong("offset", 0L);
+                int len = call.getData().optInt("length", 0);
+                if (len < 0 || len > 64 * 1024 * 1024) throw new IOException("Too much to read at once");
+                byte[] b = new byte[len];
+                int got = 0;
+                try (ParcelFileDescriptor pfd = getContext().getContentResolver().openFileDescriptor(uri, "r")) {
+                    if (pfd == null) throw new IOException("The phone wouldn't open the file");
+                    try (FileInputStream in = new FileInputStream(pfd.getFileDescriptor())) {
+                        try {
+                            in.getChannel().position(off);
+                        } catch (Exception seekFailed) {
+                            PackFiles.skipFully(in, off);
+                        }
+                        while (got < len) {
+                            int n = in.read(b, got, len - got);
+                            if (n < 0) break;
+                            got += n;
+                        }
+                    }
+                }
+                JSObject r = new JSObject();
+                r.put("data", Base64.encodeToString(b, 0, got, Base64.NO_WRAP));
+                call.resolve(r);
+            } catch (Exception e) {
+                failed(call, e);
+            }
+        });
+    }
+
+    // Is each of these files there, at least this big? files [{ directory, path, size }] -> { bad: [index] }
+    @PluginMethod
+    public void checkFiles(PluginCall call) {
+        files.execute(() -> {
+            try {
+                JSArray list = call.getArray("files");
+                JSArray bad = new JSArray();
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject f = list.getJSONObject(i);
+                    try {
+                        File x = fileOf(f.getString("directory"), f.getString("path"));
+                        if (!x.isFile() || !x.canRead() || x.length() < f.getLong("size")) bad.put(i);
+                    } catch (Exception e) {
+                        bad.put(i);
+                    }
+                }
+                JSObject r = new JSObject();
+                r.put("bad", bad);
+                call.resolve(r);
+            } catch (Exception e) {
+                failed(call, e);
+            }
+        });
+    }
+
+    // After a save was cut short: a pack moved aside but not replaced goes back; half-written ones go.
+    @PluginMethod
+    public void tidyPacks(PluginCall call) {
+        files.execute(() -> {
+            int n = 0;
+            try {
+                File dir = fileOf(call.getString("directory", "DOCUMENTS"), call.getString("path", "LMM Playlist Helper"));
+                File[] all = dir.listFiles();
+                if (all != null) {
+                    for (File f : all) {
+                        String name = f.getName();
+                        if (name.endsWith(".old")) {
+                            File target = new File(dir, name.substring(0, name.length() - 4));
+                            if (!target.exists() ? f.renameTo(target) : f.delete()) n++;
+                        } else if (name.endsWith(".saving") || name.endsWith(".part")) {
+                            if (f.delete()) n++;
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                // nothing to tidy
+            }
+            JSObject r = new JSObject();
+            r.put("tidied", n);
+            call.resolve(r);
+        });
+    }
+
+    // Android's own file picker for one file. Answers { uri, name, size, type }, or { cancelled: true }.
+    @PluginMethod
+    public void pickFile(PluginCall call) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        startActivityForResult(call, i, "pickedFile");
+    }
+
+    @ActivityCallback
+    private void pickedFile(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject r = new JSObject();
+        Intent data = result.getData();
+        if (result.getResultCode() != Activity.RESULT_OK || data == null || data.getData() == null) {
+            r.put("cancelled", true);
+            call.resolve(r);
+            return;
+        }
+        Uri uri = data.getData();
+        try {
+            getContext().getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception e) {
+            // only for this run, then
+        }
+        String name = "";
+        long size = -1;
+        try (Cursor c = getContext().getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int n = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                int s = c.getColumnIndex(OpenableColumns.SIZE);
+                if (n >= 0) name = c.getString(n);
+                if (s >= 0 && !c.isNull(s)) size = c.getLong(s);
+            }
+        } catch (Exception e) {
+            // no details
+        }
+        if (size < 0) {
+            try (ParcelFileDescriptor pfd = getContext().getContentResolver().openFileDescriptor(uri, "r")) {
+                if (pfd != null) size = pfd.getStatSize();
+            } catch (Exception e) {
+                // still unknown
+            }
+        }
+        r.put("uri", uri.toString());
+        r.put("name", name == null ? "" : name);
+        r.put("size", size);
+        String type = getContext().getContentResolver().getType(uri);
+        r.put("type", type == null ? "" : type);
         call.resolve(r);
     }
 }
