@@ -1,3 +1,16 @@
+## Lazy Mixtape Maker Playlist Helper 0.7.3
+
+**A picture of every visual in the song's visual picker**
+
+- **The "In the video" choice in a song's ✎ box is now a list with a small picture beside every visual** (both
+  apps), grouped as before, with a box to find a visual by name. The choice you've made shows its picture too.
+- **Lazy Mixtape Maker's own Shadertoy visuals and the 90 Jaguar CD effects** have their pictures built in.
+- **Everything else gets its picture drawn on your phone or computer the first time the list needs it**: the
+  60 featured MilkDrop presets, your own visuals from Lazy Mixtape Maker, and every visual you import or paste on the
+  Shaders tab (those are drawn straight away). A picture is the frame 4 seconds in, the way Lazy Mixtape Maker makes
+  its own, and it's kept, so each is drawn once. Changing a visual's code gets it a new picture.
+- While pictures are being drawn, their spots shimmer; the list can be used meanwhile.
+
 ## Lazy Mixtape Maker Playlist Helper 0.7.2
 
 **Visual previews draw again**

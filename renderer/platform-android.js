@@ -936,6 +936,30 @@
     if (P.Filesystem) await P.Filesystem.writeFile({ path: NEW_FILE, data: out, directory: 'DATA', encoding: 'utf8', recursive: true });
     else localStorage.setItem('lmmh-imported-visuals', out);
   }
+  // Small pictures of visuals, drawn by the app and kept in its own storage (named by what decides their look).
+  async function thumbGet(key) {
+    if (!/^[0-9a-f]{8,40}$/.test(String(key))) return '';
+    try {
+      if (P.Filesystem) {
+        const r = await P.Filesystem.readFile({ path: `thumbs/${key}.jpg`, directory: 'DATA' });
+        return r && r.data ? `data:image/jpeg;base64,${String(r.data)}` : '';
+      }
+      return localStorage.getItem(`lmmh-thumb-${key}`) || '';
+    } catch (e) {
+      return '';
+    }
+  }
+  async function thumbPut(key, url) {
+    const m = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(String(url || ''));
+    if (!/^[0-9a-f]{8,40}$/.test(String(key)) || !m) return false;
+    try {
+      if (P.Filesystem) await P.Filesystem.writeFile({ path: `thumbs/${key}.jpg`, data: m[1], directory: 'DATA', recursive: true });
+      else localStorage.setItem(`lmmh-thumb-${key}`, url);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
   // Picks files and reads the visuals in them, as Lazy Mixtape Maker would: { shaders, problems, missing }
   async function shadersRead(progress) {
     const files = await pick('.zip,.json,.milk,.glsl,.frag,.fs,.txt,application/zip,application/json,text/plain,*/*', true);
@@ -1079,6 +1103,8 @@
     shadersAdd,
     shadersList,
     shadersForget,
+    thumbGet,
+    thumbPut,
     pickClip,
     clipUrl,
     // Songs and music videos (Lazy Mixtape Maker reads MP4, MKV, MOV, WEBM, AVI and M4V too).

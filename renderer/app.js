@@ -978,7 +978,222 @@
       sel.appendChild(og);
     }
     sel.value = vis.choice === '@clip' && yt ? '@yt' : vis.choice;
+    updatePickButton();
+    if (!$('visList').classList.contains('hidden')) renderVisList();
   }
+
+  // ---------- small pictures of the visuals: the visual picker shows one beside each ----------
+  // Lazy Mixtape Maker's built-in Shadertoy visuals and Jaguar CD effects come with the app (renderer/thumbs). Every
+  // other visual (the MilkDrop presets, your own, ones you import) is drawn here once, as Lazy Mixtape Maker draws
+  // its own pictures (the frame 4 seconds in), and kept, named by what decides its look, so a changed visual gets a
+  // new picture.
+  const thumbs = { mem: new Map(), queue: [], queued: new Set(), busy: false, view: null, milk: null };
+  function cyrb(str) {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+  }
+  function thumbKey(sh) {
+    const own = !String(sh.id).startsWith('milk:');
+    return cyrb(JSON.stringify([1, sh.kind || 'shadertoy', own ? '' : sh.id, own ? sh.source || '' : '', own ? sh.passes || [] : [],
+      V.mediaInputs(sh).map((m) => m.base).sort()]));
+  }
+  // The picture's address when it's already known ('' when it isn't, null when it can't be drawn).
+  function thumbNow(sh) {
+    if (!sh) return null;
+    if (/^(builtin|vlm):/.test(sh.id)) return `thumbs/${sh.id.replace(/[^A-Za-z0-9-]/g, '_')}.jpg`;
+    if (sh.kind !== 'shadertoy' && sh.kind !== 'milkdrop') return null;
+    const k = thumbKey(sh);
+    return thumbs.mem.has(k) ? thumbs.mem.get(k) : '';
+  }
+  // Gets a picture that was drawn before, or has it drawn.
+  async function wantThumb(sh) {
+    const k = thumbKey(sh);
+    if (thumbs.mem.has(k) || thumbs.queued.has(k)) return;
+    thumbs.queued.add(k);
+    const kept = H.thumbGet ? await H.thumbGet(k).catch(() => '') : '';
+    if (kept) {
+      thumbs.queued.delete(k);
+      thumbs.mem.set(k, kept);
+      showThumb(sh.id, kept);
+      return;
+    }
+    thumbs.queue.push(sh);
+    pumpThumbs();
+  }
+  async function pumpThumbs() {
+    if (thumbs.busy) return;
+    thumbs.busy = true;
+    try {
+      while (thumbs.queue.length) {
+        const sh = thumbs.queue.shift();
+        const k = thumbKey(sh);
+        let url = '';
+        try {
+          url = await drawThumb(sh);
+        } catch (e) {
+          url = '';
+        }
+        thumbs.queued.delete(k);
+        thumbs.mem.set(k, url || null);
+        if (url && H.thumbPut) await H.thumbPut(k, url).catch(() => false);
+        showThumb(sh.id, url || null);
+        await new Promise((r) => setTimeout(r, 30));   // (lets the screen keep up between pictures)
+      }
+    } finally {
+      thumbs.busy = false;
+    }
+  }
+  async function drawThumb(sh) {
+    if (sh.kind === 'milkdrop') {
+      if (!window.MilkView) return '';
+      if (!thumbs.milk) thumbs.milk = window.MilkView.create($('thumbMilk'));
+      return thumbs.milk.snapshot(sh, { at: 4, w: 160, h: 90, maxMs: 2500 });
+    }
+    if (sh.kind && sh.kind !== 'shadertoy') return '';
+    if (!window.ShaderView || !window.ShaderView.supported()) return '';
+    if (thumbs.view && thumbs.view.lost) thumbs.view = null;
+    if (!thumbs.view) thumbs.view = window.ShaderView.create(document.createElement('canvas'));
+    let url;
+    let free = () => {};
+    if (sh._media && Object.keys(sh._media).length) {
+      const made = {};
+      for (const [n, b64] of Object.entries(sh._media)) {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        made[n.split(/[\\/]/).pop()] = URL.createObjectURL(new Blob([bytes], { type: /\.png$/i.test(n) ? 'image/png' : /\.(mp4|webm|mov|mkv|avi|ogv)$/i.test(n) ? 'video/mp4' : 'image/jpeg' }));
+      }
+      url = (name) => made[String(name).split(/[\\/]/).pop()] || '';
+      free = () => Object.values(made).forEach((u) => URL.revokeObjectURL(u));
+    } else url = await mediaResolver(sh);
+    try {
+      if (thumbs.view.load(sh, url)) return '';
+      return await thumbs.view.snapshot({ at: 4, w: 160, h: 90, maxMs: 2500 });
+    } finally {
+      free();
+    }
+  }
+  function thumbBox(value) {
+    const box = el('span', 'vt');
+    box.dataset.id = value;
+    const icon = { '': 'AUTO', '@video': '▶', '@clip': '▶', '@yt': 'YT' }[value];
+    if (icon !== undefined) {
+      box.classList.add('icon');
+      box.textContent = icon;
+      return box;
+    }
+    const sh = (vis.lib || V.library([], state.shaders, {})).get(value);
+    const url = thumbNow(sh);
+    if (url) {
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.alt = '';
+      img.src = url;
+      img.onerror = () => { box.textContent = '?'; };
+      box.appendChild(img);
+    } else if (url === null) {
+      box.textContent = sh ? (sh.kind === 'milkdrop' ? 'MILK' : '◈') : '?';
+    } else {
+      box.classList.add('wait');
+      wantThumb(sh);
+    }
+    return box;
+  }
+  function showThumb(id, url) {
+    for (const box of document.querySelectorAll('.vt[data-id]')) {
+      if (box.dataset.id !== id) continue;
+      box.classList.remove('wait');
+      box.textContent = '';
+      if (url) {
+        const img = document.createElement('img');
+        img.alt = '';
+        img.src = url;
+        box.appendChild(img);
+      } else box.textContent = '◈';
+    }
+  }
+
+  // The visual picker: the hidden list of choices (visSelect) shown as rows with their pictures.
+  function updatePickButton() {
+    const sel = $('visSelect');
+    const o = sel.options[sel.selectedIndex];
+    const btn = $('visPick');
+    const box = btn.querySelector('.vp-thumb');
+    box.textContent = '';
+    box.appendChild(thumbBox(sel.value));
+    btn.querySelector('.vp-name').textContent = o ? o.textContent : '';
+  }
+  function renderVisList() {
+    const sel = $('visSelect');
+    const find = $('visFind').value.trim().toLowerCase();
+    const items = $('visItems');
+    items.textContent = '';
+    const row = (o) => {
+      if (find && !o.textContent.toLowerCase().includes(find)) return null;
+      const r = el('div', `vi${o.value === sel.value ? ' on' : ''}`);
+      r.setAttribute('role', 'option');
+      r.tabIndex = 0;
+      r.dataset.value = o.value;
+      r.append(thumbBox(o.value), el('span', 'vn', o.textContent));
+      return r;
+    };
+    for (const c of sel.children) {
+      if (c.tagName === 'OPTGROUP') {
+        const rows = [...c.children].map(row).filter(Boolean);
+        if (!rows.length) continue;
+        items.appendChild(el('div', 'vg', c.label));
+        rows.forEach((r) => items.appendChild(r));
+      } else {
+        const r = row(c);
+        if (r) items.appendChild(r);
+      }
+    }
+    if (!items.children.length) items.appendChild(el('div', 'hint', 'No visual by that name.'));
+  }
+  function openVisList(open) {
+    $('visList').classList.toggle('hidden', !open);
+    $('visPick').setAttribute('aria-expanded', String(!!open));
+    if (!open) return;
+    $('visFind').value = '';
+    renderVisList();
+    const on = $('visItems').querySelector('.vi.on');
+    if (on) on.scrollIntoView({ block: 'center' });
+  }
+  function chooseVis(value) {
+    const sel = $('visSelect');
+    openVisList(false);
+    if (sel.value === value) return;
+    sel.value = value;
+    updatePickButton();
+    sel.dispatchEvent(new Event('change'));
+  }
+  $('visPick').addEventListener('click', () => openVisList($('visList').classList.contains('hidden')));
+  $('visFind').addEventListener('input', renderVisList);
+  $('visItems').addEventListener('click', (e) => {
+    const r = e.target.closest('.vi');
+    if (r) chooseVis(r.dataset.value);
+  });
+  $('visItems').addEventListener('keydown', (e) => {
+    const r = e.target.closest('.vi');
+    if (r && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      chooseVis(r.dataset.value);
+    }
+  });
+  $('visList').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      e.preventDefault();
+      openVisList(false);
+      $('visPick').focus();
+    }
+  });
 
   // A Shadertoy preview on a fresh canvas (a canvas whose graphics were taken away can't be drawn on again).
   function freshShaderView(id) {
@@ -2183,6 +2398,7 @@
       : `Already imported or in Lazy Mixtape Maker (the same code), so not added again: ${names(twins)}.`);
     if (again.length) log(`Already imported: ${names(again)}.`);
     const addedIds = new Set(added.map((r) => r.id));
+    for (const sh of good) if (addedIds.has(sh.id)) wantThumb(sh);   // its picture for the visual picker
     for (const m of (got.missing || []).filter((x) => !x.id || addedIds.has(x.id))) {
       log(`${m.name} uses ${m.files.join(', ')}, which ${m.files.length === 1 ? "wasn't" : "weren't"} in the import. ${m.files.length === 1 ? 'It shows' : 'They show'} as noise until Lazy Mixtape Maker has ${m.files.length === 1 ? 'it' : 'them'}.`, 'err');
     }

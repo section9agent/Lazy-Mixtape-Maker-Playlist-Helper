@@ -511,6 +511,36 @@ app.whenReady().then(() => {
     return true;
   });
 
+  // Small pictures of visuals, drawn by the app and kept here so each is drawn once (named by what decides its look).
+  const thumbsDir = () => path.join(app.getPath('userData'), 'visual-thumbs');
+  const thumbFile = (key) => (/^[0-9a-f]{8,40}$/.test(String(key)) ? path.join(thumbsDir(), `${key}.jpg`) : null);
+  handle('thumbs:get', (key) => {
+    const f = thumbFile(key);
+    try {
+      return f && fs.existsSync(f) ? `data:image/jpeg;base64,${fs.readFileSync(f).toString('base64')}` : '';
+    } catch (e) {
+      return '';
+    }
+  });
+  handle('thumbs:put', (key, url) => {
+    const f = thumbFile(key);
+    const m = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(String(url || ''));
+    if (!f || !m || m[1].length > 400000) return false;
+    fs.mkdirSync(thumbsDir(), { recursive: true });
+    fs.writeFileSync(f, Buffer.from(m[1], 'base64'));
+    // only so many are kept, as in Lazy Mixtape Maker (they're drawn again if they're wanted)
+    try {
+      const all = fs.readdirSync(thumbsDir()).filter((n) => n.endsWith('.jpg'));
+      if (all.length > 2000) {
+        all.map((n) => ({ n, t: fs.statSync(path.join(thumbsDir(), n)).mtimeMs })).sort((a, b) => a.t - b.t)
+          .slice(0, all.length - 2000).forEach((x) => fs.rmSync(path.join(thumbsDir(), x.n), { force: true }));
+      }
+    } catch (e) {
+      // tidying is only housekeeping
+    }
+    return true;
+  });
+
   handle('build:start', async (session) => {
     if (building) throw new Error('A mixtape is already being built');
     const s = loadSettings();

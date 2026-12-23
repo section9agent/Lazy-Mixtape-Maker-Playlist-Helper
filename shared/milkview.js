@@ -38,9 +38,10 @@
       const m = e.data || {};
       if (m.type === 'ready' && ready) ready.resolve();
       const w = waiters.get(m.token);
-      if (w && (m.type === 'loaded' || m.type === 'error')) {
+      if (w && (m.type === 'loaded' || m.type === 'error' || m.type === 'snapshot')) {
         waiters.delete(m.token);
-        w(m.type === 'loaded' ? '' : String(m.message || 'The preset could not be shown'));
+        if (m.type === 'snapshot') w({ url: String(m.url || '') });
+        else w(m.type === 'loaded' ? '' : String(m.message || 'The preset could not be shown'));
       } else if (m.type === 'error' && m.token === undefined && running) {
         api.lastError = String(m.message || '');
       }
@@ -73,10 +74,11 @@
 
     // Shows a visual of kind "milkdrop": one of Lazy Mixtape Maker's featured presets (id "milk:…") or one of yours
     // (its .milk text in `source`, its pictures in `_milk_files`). Resolves '' when it's showing, otherwise why not.
-    async function load(sh) {
+    // The message that carries a preset to the frame; a string when it can't be shown.
+    async function presetMessage(sh, type) {
       await boot();
       await send('bc', 'vendor/butterchurn.src.js', 'LmmButterchurnSrc');
-      const msg = { type: 'preset', token: ++token, images: {} };
+      const msg = { type, token: ++token, images: {} };
       if (String(sh.id).startsWith('milk:')) {
         await script('vendor/milkpresets.js');
         const all = window.LmmMilkPresets || { presets: {}, images: {} };
@@ -92,6 +94,32 @@
           if (/\.(jpe?g|png|gif|bmp)$/i.test(name)) msg.images[base] = { data: b64Image(name, b64) };
         }
       }
+      return msg;
+    }
+
+    // A small still picture of a preset (a JPEG data: URL), or '' when it can't be drawn.
+    async function snapshot(sh, opts = {}) {
+      const msg = await presetMessage(sh, 'snapshot');
+      if (typeof msg === 'string') return '';
+      Object.assign(msg, { at: opts.at || 4, w: opts.w || 160, h: opts.h || 90, maxMs: opts.maxMs || 2500 });
+      const tok = msg.token;
+      const answer = new Promise((resolve) => {
+        waiters.set(tok, resolve);
+        setTimeout(() => {
+          if (waiters.has(tok)) {
+            waiters.delete(tok);
+            resolve('');
+          }
+        }, 20000);
+      });
+      frame.contentWindow.postMessage(msg, '*');
+      const got = await answer;
+      return got && got.url ? got.url : '';
+    }
+
+    async function load(sh) {
+      const msg = await presetMessage(sh, 'preset');
+      if (typeof msg === 'string') return msg;
       const tok = msg.token;
       const answer = new Promise((resolve) => {
         waiters.set(tok, resolve);
@@ -123,6 +151,7 @@
 
     const api = {
       load,
+      snapshot,
       start,
       stop,
       setAnalyser(a) { analyser = a; },

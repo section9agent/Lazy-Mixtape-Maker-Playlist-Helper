@@ -45,6 +45,8 @@ contextBridge.exposeInMainWorld('helper', {
   shadersRead: () => call('shaders:read'),
   shadersAdd: (list) => call('shaders:add', list),
   shadersForget: (id) => call('shaders:forget', id),
+  thumbGet: (key) => call('thumbs:get', key),
+  thumbPut: (key, url) => call('thumbs:put', key, url),
   saveProject: (p) => call('project:save', p),
   openProjectInLmm: (file) => call('lmm:openProject', file),
   applyInfoToMix: (session, dir) => call('mix:applyInfo', { session, dir }),

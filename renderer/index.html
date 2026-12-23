@@ -95,6 +95,7 @@
         <div class="shader-prev hidden" id="shaderPrevBox"><canvas id="shaderPrev"></canvas><span id="shaderPrevName"></span></div>
         <ul id="shaderList" class="shader-list"></ul>
       </div>
+      <iframe id="thumbMilk" class="thumb-maker" title="Draws pictures of MilkDrop presets" sandbox="allow-scripts" aria-hidden="true" tabindex="-1"></iframe>
     </section>
 
     <section class="pane tape">
@@ -213,9 +214,14 @@
       <section class="info-video">
         <h3>In the video</h3>
         <div class="vis-row">
-          <select id="visSelect" aria-label="Visual while this song plays"></select>
+          <select id="visSelect" class="hidden" aria-label="Visual while this song plays"></select>
+          <button type="button" id="visPick" class="vis-pick" aria-haspopup="listbox" aria-label="Visual while this song plays"><span class="vp-thumb"></span><span class="vp-name"></span><span class="vp-caret">▾</span></button>
           <button type="button" id="visClip" class="small">Choose clip…</button>
           <button type="button" id="visPlay" class="small ghost">▶ Play the song with it</button>
+        </div>
+        <div id="visList" class="vis-list hidden" role="listbox" aria-label="Visuals">
+          <input id="visFind" type="search" placeholder="Find a visual" autocomplete="off" aria-label="Find a visual">
+          <div id="visItems" class="vis-items"></div>
         </div>
         <div id="visYtRow" class="vis-row hidden">
           <input id="visYtUrl" type="url" inputmode="url" placeholder="Paste a YouTube video link" aria-label="YouTube video link">

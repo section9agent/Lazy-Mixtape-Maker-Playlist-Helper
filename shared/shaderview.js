@@ -520,20 +520,8 @@ void main(){
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 512, 2, gl.RED, gl.UNSIGNED_BYTE, audioData);
     }
 
-    function draw(now) {
-      if (gl.isContextLost()) {
-        raf = 0;
-        return;
-      }
-      raf = requestAnimationFrame(draw);
-      if (now - lastDraw < 1000 / FPS - 2) return;
-      if (!passes.length) return;
-      fitSize();
-      const t = (now - started) / 1000;
-      const dt = lastDraw ? Math.min(0.25, (now - lastDraw) / 1000) : 1 / FPS;
-      lastDraw = now;
-      lastT = t;
-      updateAudio(t);
+    // One frame of every pass at time t; returns the Image pass (or undefined).
+    function renderOnce(t, dt) {
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -549,6 +537,24 @@ void main(){
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       const img = passes.filter((p) => p.type === 'image').pop();
       if (img) drawPass(img, t, dt);
+      return img;
+    }
+
+    function draw(now) {
+      if (gl.isContextLost()) {
+        raf = 0;
+        return;
+      }
+      raf = requestAnimationFrame(draw);
+      if (now - lastDraw < 1000 / FPS - 2) return;
+      if (!passes.length) return;
+      fitSize();
+      const t = (now - started) / 1000;
+      const dt = lastDraw ? Math.min(0.25, (now - lastDraw) / 1000) : 1 / FPS;
+      lastDraw = now;
+      lastT = t;
+      updateAudio(t);
+      const img = renderOnce(t, dt);
       if (img && (frame < 2 || (frame % 30 === 0 && frame <= 300))) {
         try {
           probe();
@@ -629,6 +635,40 @@ void main(){
       },
       get error() {
         return failed;
+      },
+      // A small still picture of the loaded visual, as Lazy Mixtape Maker makes its own (thumbs.py: the frame `at`
+      // seconds in, with buffers built up frame by frame and the stand-in music). Returns a JPEG data: URL, or ''.
+      // Stops early (with the frame it reached) if the visual is too slow to draw on this device.
+      async snapshot({ at = 4, w = 160, h = 90, maxMs = 2500, mediaWaitMs = 1500 } = {}) {
+        if (!passes.length || gl.isContextLost()) return '';
+        this.stop();
+        // wait a moment for its pictures to load (missing ones are noise, as in Lazy Mixtape Maker)
+        const until = performance.now() + mediaWaitMs;
+        while (Object.values(media).some((m) => !m.tex && !m.missing && !m.video) && performance.now() < until) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        canvas.width = w;
+        canvas.height = h;
+        size = [w, h];
+        makeBuffers();
+        const n = Math.max(1, Math.round(at * FPS));
+        let img;
+        let busy = 0;
+        for (frame = 0; frame < n; frame++) {
+          const t1 = performance.now();
+          const t = frame / FPS;
+          updateAudio(t);
+          img = renderOnce(t, 1 / FPS);
+          if (frame % 10 === 9 && frame < n - 1) {
+            gl.finish();
+            busy += performance.now() - t1;
+            if (busy > maxMs) break;
+            await new Promise((r) => setTimeout(r, 0));   // (the app stays usable while it draws)
+            if (gl.isContextLost()) return '';
+          } else busy += performance.now() - t1;
+        }
+        if (!img || gl.isContextLost()) return '';
+        return canvas.toDataURL('image/jpeg', 0.82);
       },
       // The graphics were taken away: this preview can't draw any more (make a new one on a fresh canvas).
       get lost() {

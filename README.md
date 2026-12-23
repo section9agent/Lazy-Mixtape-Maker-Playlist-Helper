@@ -173,6 +173,13 @@ is turned away with the pass, line and reason, and a visual Lazy Mixtape Maker a
 - **Phone:** imported visuals can be picked for songs at once and ride along in the next **Save pack**. Opening that
   pack in the desktop app adds them to Lazy Mixtape Maker's library, where every mix can use them.
 
+### Pictures of the visuals
+
+The visual picker in a song's ✎ box shows a small picture beside each visual. Lazy Mixtape Maker's own Shadertoy
+visuals and the Jaguar CD effects come with theirs (`renderer/thumbs`, made by `scripts/make-visual-thumbs.js`).
+The MilkDrop presets, your own visuals and anything you import get theirs drawn on the device the first time
+they're needed, and kept (the computer keeps them in the app's settings folder under `visual-thumbs`).
+
 ## Phone to computer
 
 The phone app does everything the desktop app does except download and save into a mix: search, YouTube and

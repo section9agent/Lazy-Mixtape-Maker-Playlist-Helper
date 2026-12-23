@@ -35,14 +35,14 @@
   }
 
   // A stand-in beat (126 bpm kick, hats and a bass line) while no song plays.
-  function standIn() {
-    const t = (performance.now() - t0) / 1000;
+  function standIn(at, into) {
+    const t = at === undefined ? (performance.now() - t0) / 1000 : at;
     const beat = 60 / 126;
     const ph = t % beat;
     const kick = Math.exp(-ph * 9);
     const hat = Math.exp(-(((t + beat / 2) % beat)) * 60);
     const bassF = [55, 55, 65.4, 49][Math.floor(t / (4 * beat)) % 4];
-    const l = audio.l;
+    const l = into || audio.l;
     for (let i = 0; i < N; i++) {
       const s = i / 44100;
       let v = 0.8 * kick * Math.sin(2 * Math.PI * (50 + 80 * kick) * (ph + s))
@@ -51,7 +51,7 @@
       v = Math.max(-1, Math.min(1, v));
       l[i] = Math.round(128 + 127 * v);
     }
-    audio.r.set(l);
+    if (!into) audio.r.set(l);
   }
 
   function frame() {
@@ -81,17 +81,10 @@
     return viz;
   }
 
-  async function load(m) {
-    let preset = m.preset;
-    if (!preset && m.milk) {
-      const conv = window.milkdropPresetConverter;
-      if (!conv) throw new Error("The MilkDrop converter didn't load");
-      preset = await conv.convertPreset(String(m.milk));
-    }
-    if (!preset) throw new Error('No preset to show');
-    const v = ensureViz();
+  // The images a preset uses, ready for Butterchurn.
+  async function presetImages(list) {
     const images = {};
-    for (const [name, im] of Object.entries(m.images || {})) {
+    for (const [name, im] of Object.entries(list || {})) {
       if (!im || !/^data:image\//.test(String(im.data))) continue;
       let { width, height } = im;
       if (!width || !height) {
@@ -102,6 +95,76 @@
       }
       images[name] = { data: im.data, width, height };
     }
+    return images;
+  }
+
+  // Lets the app run for a moment. (A message, not a timer: a browser slows timers right down in a frame it can't see.)
+  function breath() {
+    return new Promise((r) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => r();
+      ch.port2.postMessage(0);
+    });
+  }
+
+  // A small still picture of a preset (the frame `at` seconds in, to the stand-in beat), on a canvas of its own so
+  // the live preview isn't disturbed. Answers a JPEG data: URL.
+  async function snapshot(m) {
+    let preset = m.preset;
+    if (!preset && m.milk) {
+      const conv = window.milkdropPresetConverter;
+      if (!conv) throw new Error("The MilkDrop converter didn't load");
+      preset = await conv.convertPreset(String(m.milk));
+    }
+    if (!preset) throw new Error('No preset to show');
+    const B = window.butterchurn && (window.butterchurn.default || window.butterchurn);
+    if (!B) throw new Error("Butterchurn didn't load");
+    const w = m.w || 160;
+    const h = m.h || 90;
+    // drawn at a normal preview size (MilkDrop's warp and blur don't work at thumbnail size), then made small
+    const c = document.createElement('canvas');
+    c.width = 384;
+    c.height = 216;
+    const v = B.createVisualizer(new OfflineAudioContext(2, 44100, 44100), c, { width: 384, height: 216, pixelRatio: 1, textureRatio: 1 });
+    const images = await presetImages(m.images);
+    if (Object.keys(images).length) {
+      v.loadExtraImages(images);
+      await new Promise((r) => setTimeout(r, 300));   // (its pictures load in the background)
+    }
+    v.loadPreset(preset, 0);
+    const l = new Uint8Array(N);
+    const n = Math.max(1, Math.round((m.at || 4) * 30));
+    let busy = 0;
+    for (let i = 0; i < n; i++) {
+      const t1 = performance.now();
+      standIn(i / 30, l);
+      v.render({ audioLevels: { timeByteArray: l, timeByteArrayL: l, timeByteArrayR: l }, elapsedTime: 1 / 30 });
+      busy += performance.now() - t1;
+      if (busy > (m.maxMs || 2500)) break;
+      if (i % 6 === 5 && i < n - 1) await breath();   // (the app stays usable while it draws; never after the last frame, which is the picture)
+    }
+    const small = document.createElement('canvas');
+    small.width = w;
+    small.height = h;
+    const x = small.getContext('2d');
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(c, 0, 0, w, h);
+    const url = small.toDataURL('image/jpeg', 0.82);
+    const lose = c.getContext('webgl2') && c.getContext('webgl2').getExtension('WEBGL_lose_context');
+    if (lose) lose.loseContext();
+    return url;
+  }
+
+  async function load(m) {
+    let preset = m.preset;
+    if (!preset && m.milk) {
+      const conv = window.milkdropPresetConverter;
+      if (!conv) throw new Error("The MilkDrop converter didn't load");
+      preset = await conv.convertPreset(String(m.milk));
+    }
+    if (!preset) throw new Error('No preset to show');
+    const v = ensureViz();
+    const images = await presetImages(m.images);
     if (Object.keys(images).length) v.loadExtraImages(images);
     v.loadPreset(preset, 0);
     running = true;
@@ -117,6 +180,9 @@
         say({ type: 'code-ok' });
       } else if (m.type === 'preset') {
         load(m).catch((err) => say({ type: 'error', token: m.token, message: String(err && err.message || err) }));
+      } else if (m.type === 'snapshot') {
+        snapshot(m).then((url) => say({ type: 'snapshot', token: m.token, url }))
+          .catch((err) => say({ type: 'error', token: m.token, message: String(err && err.message || err) }));
       } else if (m.type === 'audio') {
         if (m.l && m.l.length === N) audio.l = m.l;
         if (m.r && m.r.length === N) audio.r = m.r;

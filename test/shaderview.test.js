@@ -68,3 +68,18 @@ test('the code each pass is compiled with', () => {
   assert.ok(!/[^\x00-\x7F]/.test(f));
   assert.match(SV.fragment('void mainCubemap(out vec4 c, in vec2 f, in vec3 o, in vec3 d) {}', 'cubemap'), /mainCubemap\(c, f/);
 });
+
+test('a small picture of a visual is drawn 4 seconds in', async () => {
+  const calls = [];
+  global.requestAnimationFrame = () => 1;
+  global.cancelAnimationFrame = () => {};
+  const canvas = { width: 0, height: 0, clientWidth: 0, clientHeight: 0, getContext: () => fakeGl(calls), addEventListener() {},
+    toDataURL: (type) => `data:${type};base64,AAAA` };
+  const view = SV.create(canvas);
+  const sh = { id: 'x', name: 'Plain', kind: 'shadertoy', source: 'void mainImage(out vec4 c, in vec2 p) { c = vec4(1); }', passes: [] };
+  assert.strictEqual(view.load(sh, () => ''), '');
+  const url = await view.snapshot({ at: 4, w: 160, h: 90 });
+  assert.strictEqual(url, 'data:image/jpeg;base64,AAAA');
+  assert.deepStrictEqual([canvas.width, canvas.height], [160, 90]);
+  assert.strictEqual(calls.filter((c) => c === 'drawArrays').length, 120);   // 4 s at 30 frames a second
+});
