@@ -511,6 +511,26 @@ app.whenReady().then(() => {
     return true;
   });
 
+  // Auto save: the mixtape as it is, so the app carries on where it was when it's opened again.
+  const autoFile = () => path.join(app.getPath('userData'), 'autosave.lmmhelper');
+  handle('autosave:write', (text) => {
+    const f = autoFile();
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(`${f}.saving`, String(text || ''), 'utf8');
+    fs.renameSync(`${f}.saving`, f);
+    return true;
+  });
+  handle('autosave:read', () => {
+    for (const f of [autoFile(), `${autoFile()}.saving`]) {
+      try {
+        if (fs.existsSync(f)) return fs.readFileSync(f, 'utf8');
+      } catch (e) {
+        // not readable
+      }
+    }
+    return '';
+  });
+
   // Small pictures of visuals, drawn by the app and kept here so each is drawn once (named by what decides its look).
   const thumbsDir = () => path.join(app.getPath('userData'), 'visual-thumbs');
   const thumbFile = (key) => (/^[0-9a-f]{8,40}$/.test(String(key)) ? path.join(thumbsDir(), `${key}.jpg`) : null);

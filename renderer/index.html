@@ -19,10 +19,12 @@
     <label class="mixname">
       <span>Mixtape name</span>
       <input id="mixName" type="text" maxlength="80" placeholder="Untitled mixtape">
+      <span id="saveState" class="save-state" aria-live="polite"></span>
     </label>
     <nav class="top-actions">
       <button id="btnNew" class="ghost" title="Start an empty mixtape">New</button>
       <button id="btnOpen" class="ghost" title="Open a saved session, a song pack from the phone, or a project made in Lazy Mixtape Maker (.lmm)">Open session</button>
+      <button id="btnSaveProgress" class="ghost phone-only hidden" title="Save where you are on this phone, without packing the songs">Save progress</button>
       <button id="btnSave" class="ghost" title="Save the song list to finish later or on the other device">Save session</button>
       <button id="btnSavePack" class="ghost desktop-only" title="Pack the playlist, song info, cover pictures and your own song files into one file the phone app can open">Save pack</button>
       <button id="btnSettings" class="ghost icon" title="Settings">⚙</button>

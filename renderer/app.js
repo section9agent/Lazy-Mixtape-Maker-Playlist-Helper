@@ -189,20 +189,78 @@
       shaders: usedShaders() };
   }
 
-  function saveDraft() {
-    try {
-      localStorage.setItem('lmmh-draft', S.serialize(session()));
-    } catch (e) {
-      // a draft that can't be saved is not worth an error
+  // ---------- auto save ----------
+  // Every change is saved on its own a moment later (and at once when the app is put away), in the app's own storage
+  // as a file, so a long list with cover pictures fits (the browser's small storage could run out and lose it).
+  // Opening the app again carries on from it.
+  const auto = { timer: null, saving: null, again: false, last: '' };
+  function saveDraft(now) {
+    clearTimeout(auto.timer);
+    auto.timer = setTimeout(() => autoSaveNow(), now === true ? 0 : 1200);
+  }
+  async function autoSaveNow() {
+    if (auto.saving) {
+      auto.again = true;
+      return auto.saving;
     }
+    auto.saving = (async () => {
+      let text;
+      try {
+        text = S.serialize(session());
+      } catch (e) {
+        return;
+      }
+      if (text === auto.last) return;
+      let ok = false;
+      if (H.autosave) ok = await H.autosave(text).catch(() => false);
+      try {
+        // (a long list with covers is only kept in the file: the browser's own storage is small and slow)
+        if (text.length > 2e6 && ok) localStorage.removeItem('lmmh-draft');
+        else {
+          localStorage.setItem('lmmh-draft', text);
+          ok = true;
+        }
+      } catch (e) {
+        localStorage.removeItem('lmmh-draft');   // too big for the browser's storage: the file has it
+      }
+      if (ok) auto.last = text;
+      const st = $('saveState');
+      st.classList.toggle('bad', !ok);
+      st.textContent = ok ? `Saved automatically at ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+        : `Couldn't save automatically on this ${isDesktop ? 'computer' : 'phone'}. Use ${isDesktop ? 'Save session' : 'Save progress'} to keep your work.`;
+    })();
+    try {
+      await auto.saving;
+    } finally {
+      auto.saving = null;
+      if (auto.again) {
+        auto.again = false;
+        saveDraft();
+      }
+    }
+    return undefined;
   }
 
-  function loadDraft() {
+  async function loadDraft() {
+    let txt = '';
+    if (H.autoload) txt = await H.autoload().catch(() => '');
+    if (!txt) {
+      try {
+        txt = localStorage.getItem('lmmh-draft') || '';
+      } catch (e) {
+        txt = '';
+      }
+    }
+    if (!txt) return;
     try {
-      const txt = localStorage.getItem('lmmh-draft');
-      if (txt) setSession(S.parse(txt), true).catch(() => setSession(S.create('', []), true));
+      await setSession(S.parse(txt), true);
+      auto.last = txt;
+      if (state.tracks.length || state.name) {
+        $('saveState').textContent = 'Carried on from where you were (saved automatically)';
+        log(`Carried on with "${state.name || 'Untitled mixtape'}" (${state.tracks.length} song${state.tracks.length === 1 ? '' : 's'}) from where you left off.`);
+      }
     } catch (e) {
-      // ignore a broken draft
+      await setSession(S.create('', []), true).catch(() => {});
     }
   }
 
@@ -2065,6 +2123,18 @@
     setSession(S.create('', []), true);
     saveDraft();
   });
+  // The phone's Save progress: the session as it is, saved on the phone without packing any songs.
+  $('btnSaveProgress').addEventListener('click', (e) => guard(async () => {
+    if (!H.saveProgress) return;
+    const where = await H.saveProgress(session());
+    await autoSaveNow();
+    if (where) {
+      log(`Progress saved: ${where}. The songs stay in the app, so they keep playing. Press "Save pack" when you're ready to send it to the computer.`, 'good');
+      $('saveState').classList.remove('bad');
+      $('saveState').textContent = `Progress saved at ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+    }
+  }, e.currentTarget, 'save your progress'));
+
   $('btnSave').addEventListener('click', (e) => guard(async () => {
     if (!state.tracks.length) throw new Error('Add some songs first');
     let where;
@@ -2660,13 +2730,13 @@
     }
     state.settings = (await guard(() => H.getSettings())) || {};
     showOutDir();
-    loadDraft();
+    await loadDraft();
     // The phone app tells the log what it's doing in the background (keeping copies of songs).
     window.addEventListener('helper-note', (e) => { if (e.detail && e.detail.msg) log(e.detail.msg, e.detail.kind); });
     // Android may close the app while it's in the background, so save the mixtape whenever it's put away.
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') {
-        saveDraft();
+        saveDraft(true);
         return;
       }
       // Android can take the graphics away while the app is in the background: draw the preview again.
@@ -2680,7 +2750,7 @@
         }
       }, 300);
     });
-    window.addEventListener('pagehide', saveDraft);
+    window.addEventListener('pagehide', () => saveDraft(true));
     renderTracks();
     checkUpdates();
   }

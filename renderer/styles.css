@@ -206,6 +206,8 @@ menu { display: flex; gap: 8px; justify-content: flex-end; margin: 6px 0 0; padd
   .top-actions { margin-left: 0; flex-basis: 100%; flex-wrap: wrap; }
   .top-actions button { flex: 1; padding: 8px 6px; }
   .top-actions button.icon { flex: 0 0 40px; }
+  /* phone: New, Open session and the icons on one row; Save progress and Save pack under them */
+  .top-actions #btnSaveProgress, .top-actions #btnSave { order: 2; flex: 1 1 calc(50% - 3px); }
   .mixname { order: 3; max-width: none; flex-basis: 100%; }
   .panes { grid-template-columns: 1fr; padding: 10px 12px; }
   .pane { min-height: 340px; }
@@ -406,3 +408,5 @@ body.drag-on { overscroll-behavior: none; }
 .vis-items .vi.on { border-color: #4aa8ff; background: rgba(60, 140, 255, 0.2); }
 .vis-items .vi .vn { flex: 1; min-width: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .thumb-maker { position: fixed; left: -10000px; top: 0; width: 320px; height: 180px; border: 0; pointer-events: none; }
+.save-state { text-transform: none; letter-spacing: 0; font-size: 11px; color: var(--muted); min-height: 14px; }
+.save-state.bad { color: var(--pink, #ff5fc8); }

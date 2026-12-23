@@ -936,6 +936,51 @@
     if (P.Filesystem) await P.Filesystem.writeFile({ path: NEW_FILE, data: out, directory: 'DATA', encoding: 'utf8', recursive: true });
     else localStorage.setItem('lmmh-imported-visuals', out);
   }
+  // Auto save: the mixtape as it is, in the app's own storage (a file, so a long list with covers always fits).
+  const AUTO_FILE = 'autosave.lmmhelper';
+  async function autosave(text) {
+    if (!P.Filesystem) return false;
+    await P.Filesystem.writeFile({ path: `${AUTO_FILE}.saving`, data: String(text), directory: 'DATA', encoding: 'utf8', recursive: true });
+    await P.Filesystem.deleteFile({ path: AUTO_FILE, directory: 'DATA' }).catch(() => {});
+    await P.Filesystem.rename({ from: `${AUTO_FILE}.saving`, to: AUTO_FILE, directory: 'DATA', toDirectory: 'DATA' });
+    return true;
+  }
+  async function autoload() {
+    if (!P.Filesystem) return '';
+    for (const f of [AUTO_FILE, `${AUTO_FILE}.saving`]) {
+      try {
+        const r = await P.Filesystem.readFile({ path: f, directory: 'DATA', encoding: 'utf8' });
+        if (r && r.data) return String(r.data);
+      } catch (e) {
+        // not there
+      }
+    }
+    return '';
+  }
+
+  // Save progress: the session as it is, saved in Documents/LMM Playlist Helper without packing any songs (they
+  // stay in the app, so they keep playing). Open session opens it again. It carries the visuals imported here too.
+  async function saveProgress(session) {
+    const text = S.serialize({ ...session, newShaders: await newShadersForPack().catch(() => []) });
+    const name = `${N.safeName(session.name || 'mixtape', 60)} (progress).lmmhelper`;
+    const rel = `${KEEP_DIR}/${name}`;
+    try {
+      const perm = await P.Filesystem.checkPermissions().catch(() => null);
+      if (perm && perm.publicStorage && perm.publicStorage !== 'granted') {
+        const asked = await P.Filesystem.requestPermissions().catch(() => null);
+        if (!asked || asked.publicStorage !== 'granted') throw new Error('no storage permission');
+      }
+      await P.Filesystem.writeFile({ path: rel, data: text, directory: 'DOCUMENTS', encoding: 'utf8', recursive: true });
+      return `Documents/${rel}`;
+    } catch (e) {
+      // the phone won't let the app write in Documents: it's still kept in the app (auto save) and offered to share
+      await autosave(text).catch(() => false);
+      const f = await P.Filesystem.writeFile({ path: name, data: text, directory: 'CACHE', encoding: 'utf8' });
+      if (P.Share) await P.Share.share({ title: name, files: [f.uri] }).catch(() => {});
+      return `${name} (kept in the app; this phone wouldn't let it into Documents, so it was offered to share)`;
+    }
+  }
+
   // Small pictures of visuals, drawn by the app and kept in its own storage (named by what decides their look).
   async function thumbGet(key) {
     if (!/^[0-9a-f]{8,40}$/.test(String(key))) return '';
@@ -1105,6 +1150,9 @@
     shadersForget,
     thumbGet,
     thumbPut,
+    autosave,
+    autoload,
+    saveProgress,
     pickClip,
     clipUrl,
     // Songs and music videos (Lazy Mixtape Maker reads MP4, MKV, MOV, WEBM, AVI and M4V too).

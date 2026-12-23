@@ -1,3 +1,19 @@
+## Lazy Mixtape Maker Playlist Helper 0.7.4
+
+**Save progress on the phone, and auto save on both apps** (plus the visual pictures from 0.7.3)
+
+- **Save progress (phone)**: saves where you are as a file in Documents/LMM Playlist Helper, named
+  "<mixtape> (progress).lmmhelper", without packing any songs. The songs stay in the app so they keep playing, and
+  Open session opens the file again. It carries the visuals you imported on the phone too. Save pack is still the
+  one that bundles the songs for the computer. The phone's buttons are now in two rows: New, Open session and the
+  icons on top, Save progress and Save pack under them.
+- **Auto save (both apps)**: every change is saved on its own a moment later, and straight away when you switch
+  away from the app. Opening the app again carries on from there, and the log says so. The line under the mixtape
+  name shows when it last saved (or says plainly if it couldn't).
+- **Why it was needed**: the apps already kept a copy of the list, but in the browser's small storage. A long list
+  with cover pictures (like a 304-song mix) could be too big for it, and then nothing was kept. Auto save now
+  writes a file in the app's own storage instead, which has room for it (tested with 304 songs and 300 covers).
+
 ## Lazy Mixtape Maker Playlist Helper 0.7.3
 
 **A picture of every visual in the song's visual picker**
