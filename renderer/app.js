@@ -2756,6 +2756,8 @@
     state.settings = (await guard(() => H.getSettings())) || {};
     showOutDir();
     await loadDraft();
+    // the phone's clean-up of song copies goes by the list as it is from now on (not a saved copy of it)
+    if (H.useList) H.useList(() => state.tracks);
     // The phone app tells the log what it's doing in the background (keeping copies of songs).
     window.addEventListener('helper-note', (e) => { if (e.detail && e.detail.msg) log(e.detail.msg, e.detail.kind); });
     // Android may close the app while it's in the background, so save the mixtape whenever it's put away.

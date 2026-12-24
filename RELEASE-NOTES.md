@@ -1,3 +1,18 @@
+## Lazy Mixtape Maker Playlist Helper 0.7.7
+
+**Songs keep playing on the phone after you switch apps** (plus the Shaders tab previews from 0.7.6)
+
+- **Fixed (phone):** after switching away from the app and back, songs in an opened pack could say "This song is in
+  the mix on the computer" (or that the phone doesn't have the song) until the pack was opened again. When Android
+  reloaded the app, its start-up clean-up looked for the song list only in the browser's storage. Since 0.7.4 a long
+  list with covers is kept only in the auto save file, so it found no list there and forgot where every song was
+  (and deleted the copies it kept of songs you added). It now goes by the list the app has open, or the auto save
+  file, and forgets nothing when it can't find a list at all.
+- **A mix that's already stuck fixes itself:** songs and video clips the app lost track of are looked up again in the
+  packs saved in Documents/LMM Playlist Helper, when the app starts and when you play one, with no reopening. Save
+  pack does the same first, so a pack saved in that state still has every song. Songs copied from a pack kept
+  somewhere else (one from the computer, say) need that pack opened once more if 0.7.6 already deleted their copies.
+
 ## Lazy Mixtape Maker Playlist Helper 0.7.6
 
 **Shaders tab previews keep playing** (plus the faster phone pack saving from 0.7.5)

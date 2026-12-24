@@ -201,6 +201,7 @@
     if (copy && copy.path && copy.uri && Cap && Cap.convertFileSrc) return { url: Cap.convertFileSrc(copy.uri), video: N.isVideo(t.filename || '') };
     const f = mine && picked.get(Pack.key(t));
     if (f) return { url: URL.createObjectURL(f), video: N.isVideo(t.filename || f.name || '') };
+    if (mine && !keptIndex()[Pack.key(t)]) await relinkFromPacks([t]).catch(() => 0);
     const kept = mine && await keptPlayable(Pack.key(t)).catch((e) => { throw new Error(`"${Pr.songName(t)}" (${Pr.where(t, 'phone')}): ${e.message}`); });
     if (kept) return { url: kept, video: N.isVideo(t.filename || '') };
     const vid = t.source === 'youtube' ? t.videoId : t.ytUrl && Y.videoIdFromUrl(t.ytUrl);
@@ -655,6 +656,122 @@
     return drop.length;
   }
 
+  // The app's own song list, once it has loaded it (see useList).
+  let listNow = null;
+
+  // ---------- finding songs again in the packs saved here ----------
+  // A song the app has no file for, though a pack in Documents/LMM Playlist Helper holds it (say the app forgot it,
+  // as 0.7.4 to 0.7.6 could after switching apps): its place in that pack is looked up and it plays from there again.
+  // Only each pack's table of contents and playlist are read.
+  async function packContents(rel, size) {
+    const tail = await readBytes('DOCUMENTS', rel, size - 22, 22);
+    const ev = new DataView(tail.buffer, tail.byteOffset, 22);
+    if (ev.getUint32(0, true) !== 0x06054b50) return null;
+    const count = ev.getUint16(10, true);
+    const cdSize = ev.getUint32(12, true);
+    const cdOff = ev.getUint32(16, true);
+    if (cdOff + cdSize + 22 !== size) return null;
+    const cd = await readBytes('DOCUMENTS', rel, cdOff, cdSize);
+    const v = new DataView(cd.buffer, cd.byteOffset, cd.length);
+    const dec = new TextDecoder('utf-8');
+    const entries = new Map();
+    let p = 0;
+    for (let i = 0; i < count && p + 46 <= cd.length; i++) {
+      if (v.getUint32(p, true) !== 0x02014b50) return null;
+      const method = v.getUint16(p + 10, true);
+      const crc = v.getUint32(p + 16, true);
+      const len = v.getUint32(p + 24, true);
+      const nlen = v.getUint16(p + 28, true);
+      const xlen = v.getUint16(p + 30, true);
+      const clen = v.getUint16(p + 32, true);
+      const at = v.getUint32(p + 42, true);
+      const name = dec.decode(cd.subarray(p + 46, p + 46 + nlen));
+      if (method === 0) entries.set(name, { at, len, crc });
+      p += 46 + nlen + xlen + clen;
+    }
+    // where an entry's bytes start: past its own header, whose name and extra lengths can differ from the table's
+    const start = async (e) => {
+      const h = await readBytes('DOCUMENTS', rel, e.at, 30);
+      const hv = new DataView(h.buffer, h.byteOffset, 30);
+      if (hv.getUint32(0, true) !== 0x04034b50) throw new Error('not a pack entry');
+      return e.at + 30 + hv.getUint16(26, true) + hv.getUint16(28, true);
+    };
+    const sess = entries.get(Pack.SESSION_ENTRY);
+    if (!sess || sess.len > 64 * 1024 * 1024) return null;
+    const bytes = await readBytes('DOCUMENTS', rel, await start(sess), sess.len);
+    if (Pack.crcUpdate(0, bytes) !== sess.crc) return null;
+    return { session: S.parse(dec.decode(bytes)), entries, start };
+  }
+
+  let relinking = null;
+  function relinkFromPacks(tracks) {
+    if (relinking) return relinking.then(() => relinkFromPacks(tracks));
+    relinking = (async () => {
+      try {
+        return await relinkNow(tracks);
+      } finally {
+        relinking = null;
+      }
+    })();
+    return relinking;
+  }
+  async function relinkNow(tracks) {
+    if (!P.Filesystem || !tracks) return 0;
+    const idx = keptIndex();
+    const want = new Set([...usedKeys(tracks)].filter((k) => !idx[k] && !picked.has(k) && !keepQueue.some((q) => q.key === k)));
+    if (!want.size) return 0;
+    let list = [];
+    try {
+      const r = await P.Filesystem.readdir({ path: KEEP_DIR, directory: 'DOCUMENTS' });
+      for (const f of r.files || []) {
+        const name = typeof f === 'string' ? f : f.name;
+        if (!/\.lmmpack$/i.test(name)) continue;
+        const rel = `${KEEP_DIR}/${name}`;
+        const st = await P.Filesystem.stat({ path: rel, directory: 'DOCUMENTS' }).catch(() => null);
+        if (st) list.push({ rel, size: Number(st.size), mtime: Number(st.mtime) || 0 });
+      }
+    } catch (e) {
+      return 0;   // no packs saved here
+    }
+    list = list.sort((a, b) => b.mtime - a.mtime).slice(0, 25);   // newest first
+    let found = 0;
+    for (const pk of list) {
+      if (!want.size) break;
+      let c;
+      try {
+        c = await packContents(pk.rel, pk.size);
+      } catch (e) {
+        c = null;
+      }
+      if (!c) continue;
+      const fresh = keptIndex();
+      for (const t of c.session.tracks || []) {
+        const pairs = [];
+        if (t.packed) pairs.push([Pack.key(t), t.packed, t.filename || '']);
+        if (t.clip && t.clip.packed) pairs.push([Pack.clipKey(t), t.clip.packed, t.clip.filename || '']);
+        for (const [k, entry, name] of pairs) {
+          const e = c.entries.get(entry);
+          if (!want.has(k) || !e || fresh[k]) continue;
+          try {
+            fresh[k] = { pack: pk.rel, packSize: pk.size, start: await c.start(e), size: e.len, name, type: '' };
+            want.delete(k);
+            found++;
+          } catch (err) { /* this one isn't readable: look in the next pack */ }
+        }
+      }
+      setKeptIndex(fresh);
+    }
+    if (found) note(`Found ${found} file${found === 1 ? '' : 's'} (songs and clips) again in the pack${list.length === 1 ? '' : 's'} saved on this phone, so ${found === 1 ? 'it plays' : 'they play'} again.`, 'good');
+    return found;
+  }
+
+  // The app hands over its song list once it has loaded it: the clean-up goes by it from then on, and songs the app
+  // has no file for are looked for in the packs saved here.
+  function useList(fn) {
+    listNow = fn;
+    if (P.Filesystem) relinkFromPacks(fn()).catch(() => {});
+  }
+
   // Deletes copies (and forgets songs) that no song on the list uses. tracks: the list now, or the saved draft.
   async function pruneKept(tracks) {
     if (!P.Filesystem) return 0;
@@ -664,9 +781,14 @@
     }
     let used;
     try {
+      // The list as the app has it now; before it has loaded, the auto-saved list (since 0.7.4 a long list with
+      // covers is only in the auto save file, not the browser's storage: reading only the browser's storage found
+      // no list there and forgot every song, which is what made songs stop playing after switching apps).
+      if (!tracks && listNow) tracks = listNow();
       if (!tracks) {
-        const txt = localStorage.getItem('lmmh-draft');
-        tracks = txt ? S.parse(txt).tracks : [];
+        const txt = (await autoload().catch(() => '')) || localStorage.getItem('lmmh-draft');
+        if (!txt) return 0;   // no list found anywhere: keep everything
+        tracks = S.parse(txt).tracks;
       }
       used = usedKeys(tracks);
     } catch (e) {
@@ -915,6 +1037,8 @@
     let res;
     // The app's own code writes the pack (see "big file work" above); the page only plans it.
     const native = !!(P.Filesystem && P.Share && hasNative('writePack'));
+    // songs the app lost track of but a saved pack still holds go in too (and nothing is left out by mistake)
+    if (P.Filesystem) await relinkFromPacks(session.tracks).catch(() => 0);
     const files = allFiles(session.tracks);
     let bad = new Set();
     if (native) {
@@ -1375,6 +1499,7 @@
     const k = Pack.clipKey({ clip });
     const f = picked.get(k);
     if (f) return URL.createObjectURL(f);
+    if (!keptIndex()[k]) await relinkFromPacks([{ source: 'clip', visual: '@clip', clip }]).catch(() => 0);
     return (await keptPlayable(k, 'clip')) || '';
   }
 
@@ -1432,6 +1557,7 @@
     pickDir: async () => null,
     pickLmm: unsupported,
     findLmm: async () => null,
+    useList,
     saveSession: sendToDesktop,
     openSession: openAnything,
     openProject: unsupported,
