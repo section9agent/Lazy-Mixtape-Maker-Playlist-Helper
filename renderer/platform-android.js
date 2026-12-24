@@ -194,6 +194,7 @@
   // Previews: a song file the phone has (picked, or in an opened pack) plays from the phone; a YouTube song plays
   // in YouTube's own embedded player (so does a downloaded YouTube song whose file the phone doesn't have now).
   async function preview(track) {
+    await keptReady;
     const t = track || {};
     const mine = t.source === 'device' || t.source === 'lmm';
     // A private copy first: the file the phone picked can stop being readable (moved, edited, a cloud app).
@@ -209,9 +210,12 @@
       return { embed: `https://www.youtube-nocookie.com/embed/${vid}?autoplay=1&playsinline=1&rel=0` };
     }
     if (t.source === 'device') {
-      throw new Error(`This phone doesn't have "${Pr.songName(t)}" (a local file on the phone: ${t.filename || 'no file name'}) any more. Add it again from the phone, or open its song pack again, to hear it.`);
+      throw new Error(`This phone doesn't have "${Pr.songName(t)}" (a local file on the phone: ${t.filename || 'no file name'}) any more. ${whyNoFile(t)} Open the pack with this song again (Open session), or add it again from the phone, to hear it.`);
     }
-    if (t.source === 'lmm') throw new Error('This song is in the mix on the computer. Open the song pack from the desktop again to hear it here.');
+    if (t.source === 'lmm') {
+      if (!t.packed) throw new Error("The pack from the computer had no file for this song (the computer couldn't find it when it saved the pack), so it only plays in the mix on the computer.");
+      throw new Error(`Can't play this song on the phone. ${whyNoFile(t)} Open the pack with this song again (Open session) to hear it here.`);
+    }
     throw new Error('This song is on the computer, so the phone can\'t play it.');
   }
 
@@ -449,7 +453,14 @@
   let keepWatch = null;    // the popup following the copies, if any
   let keepNow = '';        // the file being copied right now
 
-  function keptIndex() {
+  // Where each song's file is (the "kept index"). Since 0.7.8 it's kept in a file in the app's own storage, written
+  // straight away, and in the browser's storage only as a second copy. The browser's storage can lose its latest
+  // changes when Android closes the app in the background (it writes them out later, and slower still when it's
+  // busy), so songs could go back to having no file after switching apps.
+  const KEPT_FILE = 'kept-songs.json';
+  let keptCache = null;
+  let keptSaved = 0;   // when the file was last written (for the message when a song can't play)
+  function readLocalIndex() {
     try {
       const v = JSON.parse(localStorage.getItem(KEPT_KEY) || '{}');
       return v && typeof v === 'object' ? v : {};
@@ -457,9 +468,81 @@
       return {};
     }
   }
-
+  function keptIndex() {
+    if (!keptCache) keptCache = readLocalIndex();
+    return JSON.parse(JSON.stringify(keptCache));
+  }
+  let keptWrite = null;
+  let keptWriteTimer = 0;
   function setKeptIndex(v) {
-    localStorage.setItem(KEPT_KEY, JSON.stringify(v));
+    keptCache = JSON.parse(JSON.stringify(v || {}));
+    try {
+      localStorage.setItem(KEPT_KEY, JSON.stringify(keptCache));
+    } catch (e) { /* the file has it */ }
+    clearTimeout(keptWriteTimer);
+    keptWriteTimer = setTimeout(() => { flushKept().catch(() => {}); }, 150);
+  }
+  async function flushKept() {
+    clearTimeout(keptWriteTimer);
+    if (!P.Filesystem || !keptCache) return;
+    while (keptWrite) await keptWrite.catch(() => {});
+    const text = JSON.stringify({ saved: Date.now(), index: keptCache });
+    keptWrite = (async () => {
+      await P.Filesystem.writeFile({ path: `${KEPT_FILE}.saving`, data: text, directory: 'DATA', encoding: 'utf8', recursive: true });
+      await P.Filesystem.deleteFile({ path: KEPT_FILE, directory: 'DATA' }).catch(() => {});
+      await P.Filesystem.rename({ from: `${KEPT_FILE}.saving`, to: KEPT_FILE, directory: 'DATA', toDirectory: 'DATA' });
+      keptSaved = Date.now();
+    })();
+    try {
+      await keptWrite;
+    } finally {
+      keptWrite = null;
+    }
+  }
+  // At start: the file and the browser's copy together (a song either one knows about is kept).
+  const keptReady = (async () => {
+    if (!P.Filesystem) return;
+    const local = readLocalIndex();
+    let fromFile = {};
+    for (const f of [KEPT_FILE, `${KEPT_FILE}.saving`]) {
+      try {
+        const r = await P.Filesystem.readFile({ path: f, directory: 'DATA', encoding: 'utf8' });
+        const v = JSON.parse(String(r.data));
+        if (v && v.index && typeof v.index === 'object') {
+          fromFile = v.index;
+          keptSaved = Number(v.saved) || 0;
+          break;
+        }
+      } catch (e) { /* not there yet */ }
+    }
+    const merged = { ...local, ...fromFile };
+    keptCache = merged;
+    if (Object.keys(merged).length !== Object.keys(fromFile).length) await flushKept().catch(() => {});
+  })().catch(() => {});
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushKept().catch(() => {});
+  });
+
+  // Packs opened with Android's own picker, remembered (with the phone's lasting permission to read them), so
+  // songs can be found again in them wherever they are kept, not only in Documents/LMM Playlist Helper.
+  const OPENED_FILE = 'packs-opened.json';
+  let openedCache = null;
+  async function openedPacks() {
+    if (openedCache) return openedCache;
+    openedCache = [];
+    try {
+      const r = await P.Filesystem.readFile({ path: OPENED_FILE, directory: 'DATA', encoding: 'utf8' });
+      const v = JSON.parse(String(r.data));
+      if (Array.isArray(v)) openedCache = v.filter((x) => x && x.uri);
+    } catch (e) { /* none yet */ }
+    return openedCache;
+  }
+  async function rememberOpened(f) {
+    if (!f || !f.uri || !P.Filesystem) return;
+    const list = (await openedPacks()).filter((x) => x.uri !== f.uri);
+    list.unshift({ uri: f.uri, name: f.name || '', size: f.size, at: Date.now() });
+    openedCache = list.slice(0, 20);
+    await P.Filesystem.writeFile({ path: OPENED_FILE, data: JSON.stringify(openedCache), directory: 'DATA', encoding: 'utf8', recursive: true }).catch(() => {});
   }
 
   // A short, steady file name for a song's key (FNV-1a), plus its own extension.
@@ -663,15 +746,16 @@
   // A song the app has no file for, though a pack in Documents/LMM Playlist Helper holds it (say the app forgot it,
   // as 0.7.4 to 0.7.6 could after switching apps): its place in that pack is looked up and it plays from there again.
   // Only each pack's table of contents and playlist are read.
-  async function packContents(rel, size) {
-    const tail = await readBytes('DOCUMENTS', rel, size - 22, 22);
+  // read(at, n) gives n bytes from `at` of the pack (a pack in Documents, or one Android's picker gave).
+  async function packContents(read, size) {
+    const tail = await read(size - 22, 22);
     const ev = new DataView(tail.buffer, tail.byteOffset, 22);
     if (ev.getUint32(0, true) !== 0x06054b50) return null;
     const count = ev.getUint16(10, true);
     const cdSize = ev.getUint32(12, true);
     const cdOff = ev.getUint32(16, true);
     if (cdOff + cdSize + 22 !== size) return null;
-    const cd = await readBytes('DOCUMENTS', rel, cdOff, cdSize);
+    const cd = await read(cdOff, cdSize);
     const v = new DataView(cd.buffer, cd.byteOffset, cd.length);
     const dec = new TextDecoder('utf-8');
     const entries = new Map();
@@ -691,17 +775,22 @@
     }
     // where an entry's bytes start: past its own header, whose name and extra lengths can differ from the table's
     const start = async (e) => {
-      const h = await readBytes('DOCUMENTS', rel, e.at, 30);
+      const h = await read(e.at, 30);
       const hv = new DataView(h.buffer, h.byteOffset, 30);
       if (hv.getUint32(0, true) !== 0x04034b50) throw new Error('not a pack entry');
       return e.at + 30 + hv.getUint16(26, true) + hv.getUint16(28, true);
     };
-    const sess = entries.get(Pack.SESSION_ENTRY);
-    if (!sess || sess.len > 64 * 1024 * 1024) return null;
-    const bytes = await readBytes('DOCUMENTS', rel, await start(sess), sess.len);
-    if (Pack.crcUpdate(0, bytes) !== sess.crc) return null;
-    return { session: S.parse(dec.decode(bytes)), entries, start };
+    const sess = [...entries.keys()].find((n) => n === Pack.SESSION_ENTRY || /(^|\/)[^/]+\.lmmhelper$/i.test(n));
+    const se = sess && entries.get(sess);
+    if (!se || se.len > 64 * 1024 * 1024) return null;
+    const bytes = await read(await start(se), se.len);
+    if (Pack.crcUpdate(0, bytes) !== se.crc) return null;
+    const prefix = sess.includes('/') ? sess.slice(0, sess.lastIndexOf('/') + 1) : '';
+    return { session: S.parse(dec.decode(bytes)), entries, start, prefix };
   }
+
+  // What the last search for lost songs found, for the message when a song still can't play.
+  let lastSearch = { at: 0, looked: [] };
 
   let relinking = null;
   function relinkFromPacks(tracks) {
@@ -715,54 +804,103 @@
     })();
     return relinking;
   }
+  const shortWhy = (e) => String((e && e.message) || e || 'unknown').replace(/^READ:[^:]*:/, '').slice(0, 90);
   async function relinkNow(tracks) {
     if (!P.Filesystem || !tracks) return 0;
+    await keptReady;
     const idx = keptIndex();
     const want = new Set([...usedKeys(tracks)].filter((k) => !idx[k] && !picked.has(k) && !keepQueue.some((q) => q.key === k)));
     if (!want.size) return 0;
-    let list = [];
+    const looked = [];
+    // 1. packs saved in Documents/LMM Playlist Helper (songs play from them in place)
+    let docs = [];
     try {
       const r = await P.Filesystem.readdir({ path: KEEP_DIR, directory: 'DOCUMENTS' });
       for (const f of r.files || []) {
         const name = typeof f === 'string' ? f : f.name;
         if (!/\.lmmpack$/i.test(name)) continue;
         const rel = `${KEEP_DIR}/${name}`;
-        const st = await P.Filesystem.stat({ path: rel, directory: 'DOCUMENTS' }).catch(() => null);
-        if (st) list.push({ rel, size: Number(st.size), mtime: Number(st.mtime) || 0 });
+        const st = await P.Filesystem.stat({ path: rel, directory: 'DOCUMENTS' }).catch((e) => ({ error: e }));
+        if (st.error) looked.push({ name, where: 'docs', result: `Android wouldn't let the app read it (${shortWhy(st.error)})` });
+        else docs.push({ rel, name, size: Number(st.size), mtime: Number(st.mtime) || 0 });
       }
     } catch (e) {
-      return 0;   // no packs saved here
+      looked.push({ name: 'Documents/LMM Playlist Helper', where: 'docs', result: `couldn't list it (${shortWhy(e)})` });
     }
-    list = list.sort((a, b) => b.mtime - a.mtime).slice(0, 25);   // newest first
+    docs = docs.sort((a, b) => b.mtime - a.mtime).slice(0, 25);   // newest first
+    // 2. packs opened before with Android's picker, wherever they are (their songs are copied into the app)
+    const opened = hasNative('readPart') ? await openedPacks() : [];
+    const sources = [
+      ...docs.map((d) => ({ name: d.name, where: 'docs', size: d.size, rel: d.rel, read: (at, n) => readBytes('DOCUMENTS', d.rel, at, n) })),
+      ...opened.map((o) => ({ name: o.name, where: 'opened', size: Number(o.size), uri: o.uri, read: (at, n) => readUri(o, at, n) })),
+    ];
     let found = 0;
-    for (const pk of list) {
+    for (const src of sources) {
       if (!want.size) break;
       let c;
       try {
-        c = await packContents(pk.rel, pk.size);
+        c = await packContents(src.read, src.size);
+        if (!c) throw new Error("it isn't a whole song pack");
       } catch (e) {
-        c = null;
+        looked.push({ name: src.name, where: src.where, result: src.where === 'opened' ? `couldn't read it (${shortWhy(e)})` : `couldn't read it (${shortWhy(e)})` });
+        continue;
       }
-      if (!c) continue;
-      const fresh = keptIndex();
+      const hits = [];
       for (const t of c.session.tracks || []) {
         const pairs = [];
         if (t.packed) pairs.push([Pack.key(t), t.packed, t.filename || '']);
         if (t.clip && t.clip.packed) pairs.push([Pack.clipKey(t), t.clip.packed, t.clip.filename || '']);
         for (const [k, entry, name] of pairs) {
-          const e = c.entries.get(entry);
-          if (!want.has(k) || !e || fresh[k]) continue;
+          const e = c.entries.get(c.prefix + entry);
+          if (!want.has(k) || !e || hits.some((h) => h.k === k)) continue;
           try {
-            fresh[k] = { pack: pk.rel, packSize: pk.size, start: await c.start(e), size: e.len, name, type: '' };
-            want.delete(k);
-            found++;
-          } catch (err) { /* this one isn't readable: look in the next pack */ }
+            hits.push({ k, name, start: await c.start(e), size: e.len });
+          } catch (err) { /* not readable here: look in the next pack */ }
         }
       }
-      setKeptIndex(fresh);
+      if (!hits.length) {
+        looked.push({ name: src.name, where: src.where, result: 'not in it' });
+        continue;
+      }
+      if (src.rel) {
+        const fresh = keptIndex();
+        for (const h of hits) fresh[h.k] = { pack: src.rel, packSize: src.size, start: h.start, size: h.size, name: h.name, type: '' };
+        setKeptIndex(fresh);
+      } else {
+        // a pack somewhere else: the songs are copied into the app, as when it was opened
+        const items = hits.map((h) => ({ offset: h.start, length: h.size, directory: 'DATA', path: keptName(h.k, h.name) }));
+        try {
+          const r = await nativeJob('copyParts', { uri: src.uri, items, note: 'Copying songs from a pack you opened before' });
+          const fresh = keptIndex();
+          hits.forEach((h, i) => { fresh[h.k] = { path: items[i].path, uri: (r.uris || [])[i] || '', name: h.name, size: h.size, type: '' }; });
+          setKeptIndex(fresh);
+        } catch (e) {
+          looked.push({ name: src.name, where: src.where, result: `has them, but copying failed (${shortWhy(e)})` });
+          continue;
+        }
+      }
+      for (const h of hits) want.delete(h.k);
+      found += hits.length;
+      looked.push({ name: src.name, where: src.where, result: `found ${hits.length}` });
     }
-    if (found) note(`Found ${found} file${found === 1 ? '' : 's'} (songs and clips) again in the pack${list.length === 1 ? '' : 's'} saved on this phone, so ${found === 1 ? 'it plays' : 'they play'} again.`, 'good');
+    await flushKept().catch(() => {});
+    lastSearch = { at: Date.now(), looked };
+    if (found) note(`Found ${found} file${found === 1 ? '' : 's'} (songs and clips) again in the packs on this phone, so ${found === 1 ? 'it plays' : 'they play'} again.`, 'good');
     return found;
+  }
+
+  // Why a song of the phone's own can't play, in a few plain words: what the app looked for, where, what it found.
+  function whyNoFile(t) {
+    const idx = keptCache || {};
+    const n = Object.keys(idx).length;
+    const saved = keptSaved ? new Date(keptSaved).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'never';
+    const parts = [`The app has no note of where its file is (its list of song files has ${n} entr${n === 1 ? 'y' : 'ies'}, last saved ${saved}).`];
+    const docs = lastSearch.looked.filter((l) => l.where === 'docs');
+    const opened = lastSearch.looked.filter((l) => l.where === 'opened');
+    const say = (l) => `${l.name}: ${l.result}`;
+    parts.push(docs.length ? `In Documents/LMM Playlist Helper: ${docs.slice(0, 3).map(say).join('; ')}${docs.length > 3 ? `; and ${docs.length - 3} more` : ''}.` : 'No packs in Documents/LMM Playlist Helper.');
+    parts.push(opened.length ? `Packs opened before: ${opened.slice(0, 3).map(say).join('; ')}${opened.length > 3 ? `; and ${opened.length - 3} more` : ''}.` : 'No packs opened before that the app remembers.');
+    return parts.join(' ');
   }
 
   // The app hands over its song list once it has loaded it: the clean-up goes by it from then on, and songs the app
@@ -775,6 +913,7 @@
   // Deletes copies (and forgets songs) that no song on the list uses. tracks: the list now, or the saved draft.
   async function pruneKept(tracks) {
     if (!P.Filesystem) return 0;
+    await keptReady;
     if (keeping) {   // a copy is being made: look again later
       setTimeout(() => { pruneKept().catch(() => {}); }, 15000);
       return 0;
@@ -1162,6 +1301,8 @@
       if (visuals) await addVisuals(visuals).catch(() => 0);
       // A pack this app saved: its songs stay in it. Any other pack (one from the computer, say): copies are kept
       // until you save a pack here.
+      await keptReady;
+      if (f.uri) await rememberOpened(f);
       const rel = await ownPack(f);
       const inPack = new Map();
       // A file from Android's own picker: its songs are copied by the app's own code, all in one go.

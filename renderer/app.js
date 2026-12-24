@@ -215,7 +215,8 @@
       if (H.autosave) ok = await H.autosave(text).catch(() => false);
       try {
         // (a long list with covers is only kept in the file: the browser's own storage is small and slow)
-        if (text.length > 2e6 && ok) localStorage.removeItem('lmmh-draft');
+        // (on the phone the file is enough: big writes to the browser's storage can hold up the app's other notes there)
+        if ((text.length > 2e6 || !isDesktop) && ok) localStorage.removeItem('lmmh-draft');
         else {
           localStorage.setItem('lmmh-draft', text);
           ok = true;

@@ -1,3 +1,22 @@
+## Lazy Mixtape Maker Playlist Helper 0.7.8
+
+**Phone songs keep their place for good, and a song that can't play says why**
+
+- **Where each song's file is, is now kept in a file in the app's own storage** (phone), written as soon as it
+  changes and again when you switch away. It used to be kept only in the browser's own storage, which writes its
+  changes out later, so when Android closed the app in the background the latest notes could be lost and the songs
+  went back to "no file". The browser's storage still keeps a second copy, and the auto saved list is no longer
+  written there on the phone (the auto save file has it), so it's never busy with a big list.
+- **Lost songs are found again in more places**: the packs in Documents/LMM Playlist Helper, as before, and now every
+  pack you open with Open session, wherever it's kept (the app keeps Android's permission to read it). Songs from a
+  pack kept elsewhere are copied into the app again. This happens when the app starts, when you play a song, and
+  before Save pack.
+- **A song that still can't play says why**: how many songs the app has a note of and when it last saved that list,
+  which packs it looked in, and for each one whether the song wasn't in it, it couldn't be read (with what Android
+  said), or it was found. A MIX song that the computer didn't put in the pack says that instead.
+- A pack opened with 0.7.7 or older isn't remembered yet, so if a song is already lost from one of those, open that
+  pack once more and the app remembers it from then on.
+
 ## Lazy Mixtape Maker Playlist Helper 0.7.7
 
 **Songs keep playing on the phone after you switch apps** (plus the Shaders tab previews from 0.7.6)
