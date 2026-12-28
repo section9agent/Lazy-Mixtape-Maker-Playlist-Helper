@@ -165,6 +165,11 @@
         <select id="setVideos"><option value="video">Keep the video (MP4)</option><option value="audio">Just the sound (as MP3 or FLAC)</option></select>
       </label>
       <p class="hint desktop-only">YouTube's own sound is already compressed, so FLAC can't add detail back; it just avoids squeezing it a second time into MP3.</p>
+      <div class="field desktop-only">Files that open in the helper when double-clicked
+        <div id="setFileTypes" class="filetypes"></div>
+        <p id="fileTypesNote" class="hint"></p>
+        <button type="button" id="setFileTypesBtn" class="small">Use these</button>
+      </div>
       <label class="check"><input id="setUpdates" type="checkbox"> Check for new versions of this app</label>
       <div class="field desktop-only">YouTube downloader
         <span class="row"><span id="toolStatus" class="path">checking…</span><button type="button" id="updYtdlp">Update YouTube downloader</button></span>
@@ -228,6 +233,14 @@
         <div id="visYtRow" class="vis-row hidden">
           <input id="visYtUrl" type="url" inputmode="url" placeholder="Paste a YouTube video link" aria-label="YouTube video link">
           <button type="button" id="visYtUse" class="small neon">Use this video</button>
+          <button type="button" id="visYtFind" class="small" title="Search YouTube for this song's music video">🔎 Find its music video</button>
+        </div>
+        <div id="visYtFound" class="yt-found hidden">
+          <div class="vis-row">
+            <input id="visYtQuery" type="search" autocomplete="off" enterkeyhint="search" aria-label="Search YouTube for">
+            <button type="button" id="visYtSearch" class="small">Search</button>
+          </div>
+          <div id="visYtResults" class="yt-results" role="list"></div>
         </div>
         <div id="visStage" class="vis-stage">
           <canvas id="visCanvas"></canvas>

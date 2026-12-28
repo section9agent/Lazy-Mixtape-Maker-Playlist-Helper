@@ -1,3 +1,23 @@
+## Lazy Mixtape Maker Playlist Helper 0.8.0
+
+**Find a song's music video on YouTube, and the computer app's files get their own icons and open with a double-click**
+
+- **🔎 Find its music video** (both apps, in a song's ✎ box): searches YouTube for the artist and title followed by
+  "music video", and lists the videos with their picture, title, channel, length and views. Pick one and it fills in
+  the YouTube link exactly as if you'd pasted it, so the song's video is that YouTube video, saved, previewed and
+  downloaded the same way as before. You can change the words and search again. It's also in the visual list as
+  "Find its music video on YouTube…". The computer falls back to YouTube Music, then to the YouTube downloader, if
+  YouTube's search doesn't answer.
+- **File icons (computer):** `.lmmhelper` (SESSION), `.lmmpack` (PACK), `.lmm` (LMM), `.milk` (MILK), `.glsl` and
+  `.frag` (GLSL, FRAG), in the same neon look as the app.
+- **Double-click to open (computer):** the helper's own `.lmmhelper` and `.lmmpack` open in it from the first start.
+  `.lmm`, `.milk`, `.glsl` and `.frag` belong to other apps, so they're added only if you tick them in Settings, and
+  then only to "Open with", never in place of the app that opens them now. A file double-clicked while the helper is
+  open opens in the same window; if the list there isn't saved to a file, it asks whether to save it first, open
+  without saving, or cancel. Visual files go straight to the Shaders tab.
+- Windows: start the helper once after unzipping (and again if you move it). Linux and Steam Deck: start it once in
+  Desktop Mode. Mac: move it to Applications and open it once.
+
 ## Lazy Mixtape Maker Playlist Helper 0.7.8
 
 **Phone songs keep their place for good, and a song that can't play says why**

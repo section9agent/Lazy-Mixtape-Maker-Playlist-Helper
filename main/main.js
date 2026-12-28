@@ -26,8 +26,47 @@ const media = require('./media');
 const VisualsLib = require('./visuals');
 const Visuals = require('../shared/visuals');
 const ShaderImport = require('../shared/shaderimport');
+const FileAssoc = require('./fileassoc');
 
 media.registerScheme(protocol);   // must happen before the app is ready
+
+// ---------- files opened from the system (a double-click, "Open with", or dropped on the app's icon) ----------
+// One copy of the app: a second start (a double-click while the app is open) hands its file to the first and ends.
+// Files are queued until the window asks for them, then sent as they come.
+const openQueue = [];
+let openReady = false;
+function openFromSystem(file) {
+  if (!file) return;
+  if (openReady && win && !win.isDestroyed()) {
+    win.webContents.send('os:openFile', file);
+  } else openQueue.push(file);
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+}
+if (!process.env.LMMH_MULTI && !app.requestSingleInstanceLock()) {
+  app.exit(0);
+} else {
+  app.on('second-instance', (_e, argv, cwd) => {
+    const f = FileAssoc.fileFromArgv(argv, cwd);
+    if (f) openFromSystem(f);
+    else if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.focus();
+    }
+  });
+}
+// macOS hands files over with an event, also before the app is ready
+app.on('open-file', (e, file) => {
+  e.preventDefault();
+  openFromSystem(file);
+});
+{
+  const first = FileAssoc.fileFromArgv(process.argv);
+  if (first) openQueue.push(first);
+}
 
 const pkg = require('../package.json');
 
@@ -191,6 +230,64 @@ function packVisuals() {
   }
 }
 
+// ---------- file types (see fileassoc.js) ----------
+const OWN_TYPES = FileAssoc.TYPES.filter((t) => t.own).map((t) => t.ext);
+function chosenFileTypes() {
+  const s = loadSettings();
+  return Array.isArray(s.fileTypes) ? s.fileTypes : OWN_TYPES;
+}
+// Where the system should start the app from: the AppImage file itself (not its mounted inside), or the app.
+function launcher() {
+  return process.env.APPIMAGE || process.execPath;
+}
+let fileTypesNote = '';
+function fileTypesState() {
+  return {
+    platform: process.platform,
+    packaged: app.isPackaged,
+    chosen: chosenFileTypes(),
+    types: FileAssoc.TYPES.map((t) => ({ ext: t.ext, name: t.name, own: t.own, owner: t.owner || '' })),
+    note: fileTypesNote,
+  };
+}
+// Registers the chosen file types for this user. At start-up only when something changed (a new place, a new
+// version, other types ticked); `force` from Settings.
+async function registerFileTypes(force) {
+  const plat = process.env.LMMH_FILETYPES_PLATFORM || process.platform;
+  if (plat === 'darwin') {
+    fileTypesNote = "On a Mac the file types come with the app: move it to Applications and open it once, and macOS knows them.";
+    return;
+  }
+  if (!app.isPackaged && !process.env.LMMH_FILETYPES_TEST) {
+    fileTypesNote = 'File types are registered by the downloaded app, not this development copy.';
+    return;
+  }
+  const chosen = chosenFileTypes();
+  const stamp = JSON.stringify({ at: launcher(), v: pkg.version, chosen });
+  const stampFile = path.join(dataDir(), 'filetypes.json');
+  let was = '';
+  try { was = fs.readFileSync(stampFile, 'utf8'); } catch (e) { /* first time */ }
+  if (!force && was === stamp) return;
+  // icons go somewhere the system can read them (not inside the app's archive)
+  const src = path.join(__dirname, '..', 'build', 'fileicons');
+  const icons = path.join(dataDir(), 'fileicons');
+  fs.mkdirSync(icons, { recursive: true });
+  for (const f of fs.readdirSync(src)) if (/\.(ico|png)$/.test(f)) fs.copyFileSync(path.join(src, f), path.join(icons, f));
+  fs.copyFileSync(path.join(__dirname, '..', 'build', 'icon.png'), path.join(icons, '..', 'fileicons-app.png'));
+  if (plat === 'win32') {
+    await FileAssoc.applyWindows(FileAssoc.windowsPlan(launcher(), icons, chosen), process.env.LMMH_REG || 'reg');
+  } else {
+    const home = process.env.LMMH_HOME || require('os').homedir();
+    const existing = {};
+    for (const t of FileAssoc.TYPES) if (!t.own && chosen.includes(t.ext)) existing[t.ext] = await FileAssoc.linuxExistingMime(t.ext);
+    const plan = FileAssoc.linuxFiles(home, launcher(), icons, chosen, existing);
+    plan.copies[0][0] = path.join(icons, '..', 'fileicons-app.png');
+    await FileAssoc.applyLinux(plan);
+  }
+  fs.writeFileSync(stampFile, stamp);
+  fileTypesNote = '';
+}
+
 app.whenReady().then(() => {
   bins = new Binaries({ bundledDir: bundledBin(), userDir: path.join(dataDir(), 'bin') });
   ytdlp = new YtDlp(bins);
@@ -221,6 +318,31 @@ app.whenReady().then(() => {
   });
 
   handle('yt:search', (q) => ytdlp.search(String(q || '').trim()));
+  // A song's music video, for its visual: youtube.com's own search, then YouTube Music's videos, then yt-dlp.
+  handle('yt:videoSearch', async (q) => {
+    q = String(q || '').trim();
+    if (!q) return [];
+    const why = [];
+    try {
+      const found = YtMusic.parseVideoSearch(await web.postJson(YtMusic.VIDEO_SEARCH_URL, YtMusic.videoSearchBody(q)));
+      if (found.length) return found.slice(0, 12);
+    } catch (e) {
+      why.push(e.message);
+    }
+    try {
+      const found = YtMusic.parseMusicVideoSearch(await web.postJson(YtMusic.SEARCH_URL, YtMusic.musicVideoSearchBody(q)));
+      if (found.length) return found.slice(0, 12);
+    } catch (e) {
+      why.push(e.message);
+    }
+    try {
+      return await ytdlp.searchVideos(q, 12);
+    } catch (e) {
+      why.push(e.message);
+      // (the first answer says most; the downloader's own message is long and technical)
+      throw new Error(`YouTube didn't answer the search (${String(why[0]).replace(/\.$/, '').slice(0, 120)}). Check the internet connection, or paste the video's link instead.`);
+    }
+  });
   // A pasted link: YouTube (one song, an album or a playlist, through yt-dlp) or a Spotify playlist / album /
   // song, whose songs are then found on YouTube Music.
   handle('yt:resolve', async (url) => {
@@ -486,8 +608,13 @@ app.whenReady().then(() => {
       ],
     });
     if (r.canceled || !r.filePaths.length) return null;
+    return readShaderFiles(r.filePaths);
+  });
+  // (a shader file double-clicked, or opened with the helper)
+  handle('shaders:readFiles', (files) => readShaderFiles((Array.isArray(files) ? files : []).filter((f) => typeof f === 'string' && path.isAbsolute(f))));
+  async function readShaderFiles(files) {
     const out = { shaders: [], problems: [], missing: [] };
-    for (const f of r.filePaths) {
+    for (const f of files) {
       const name = path.basename(f);
       try {
         let got;
@@ -504,7 +631,7 @@ app.whenReady().then(() => {
       }
     }
     return out;
-  });
+  }
   handle('shaders:add', (list) => addToLmm(Array.isArray(list) ? list : [], 'computer'));
   handle('shaders:forget', (id) => {
     writeImports(readImports().filter((x) => x.id !== String(id || '')));
@@ -692,7 +819,36 @@ app.whenReady().then(() => {
     return true;
   });
 
+  // The window is ready for files from the system: the ones that came before it, then each one as it comes.
+  handle('os:pending', () => {
+    openReady = true;
+    return openQueue.splice(0);
+  });
+  // A file from the system while this mixtape isn't saved to a file: save it first, open without saving, or not.
+  handle('dialog:beforeOpen', async (file, mixName) => {
+    const r = await dialog.showMessageBox(win, {
+      type: 'question',
+      buttons: ['Save this mixtape first', 'Open without saving', 'Cancel'],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+      title: 'Open another file?',
+      message: `Open "${path.basename(String(file || ''))}"?`,
+      detail: `"${mixName || 'Untitled mixtape'}" has changes that aren't saved to a file. Opening another file puts it in this one's place.`,
+    });
+    return ['save', 'open', 'cancel'][r.response] || 'cancel';
+  });
+  handle('filetypes:get', () => fileTypesState());
+  handle('filetypes:set', async (chosen) => {
+    const s = loadSettings();
+    s.fileTypes = (Array.isArray(chosen) ? chosen : []).filter((e) => FileAssoc.byExt(e)).map(String);
+    saveSettings(s);
+    await registerFileTypes(true);
+    return fileTypesState();
+  });
+
   createWindow();
+  registerFileTypes(false).catch((e) => console.error('file types:', e.message));
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

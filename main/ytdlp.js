@@ -123,6 +123,19 @@ class YtDlp {
     return tracksFromJson(await this._run(['--flat-playlist', '-J', '--no-warnings', `ytsearch${limit}:${query}`]));
   }
 
+  // Plain YouTube videos for a search (a song's music video): [{ videoId, title, channel, length, duration, url }].
+  async searchVideos(query, limit = 12) {
+    const doc = JSON.parse(await this._run(['--flat-playlist', '-J', '--no-warnings', `ytsearch${limit}:${query}`]));
+    return (doc.entries || []).filter((e) => /^[\w-]{11}$/.test(e.id || '') && Number(e.duration) > 0).map((e) => {
+      const d = Math.round(Number(e.duration));
+      return {
+        videoId: e.id, title: e.title || '', channel: e.channel || e.uploader || '',
+        length: `${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}`, duration: d, views: '',
+        thumb: `https://i.ytimg.com/vi/${e.id}/mqdefault.jpg`, thumbs: [], url: `https://www.youtube.com/watch?v=${e.id}`,
+      };
+    });
+  }
+
   // A pasted link: one song, an album or a playlist (YouTube Music or plain YouTube).
   async resolve(url) {
     if (!isYoutubeUrl(url)) throw new Error("That doesn't look like a YouTube or YouTube Music link");

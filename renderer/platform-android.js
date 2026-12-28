@@ -116,18 +116,40 @@
 
   // Requests go through Capacitor's native HTTP so YouTube Music answers (a web page alone isn't allowed to ask it).
   async function http(method, url, data) {
+    const site = new URL(url).origin;   // music.youtube.com, or www.youtube.com for the music video search
+    const who = /music\./.test(site) ? 'YouTube Music' : 'YouTube';
     if (P.CapacitorHttp) {
       const r = await P.CapacitorHttp.request({
         method, url, data,
-        headers: { 'Content-Type': 'application/json', Origin: 'https://music.youtube.com', Referer: 'https://music.youtube.com/' },
+        headers: { 'Content-Type': 'application/json', Origin: site, Referer: `${site}/` },
         responseType: 'json',
       });
-      if (r.status < 200 || r.status >= 300) throw new Error(`YouTube Music answered ${r.status}`);
+      if (r.status < 200 || r.status >= 300) throw new Error(`${who} answered ${r.status}`);
       return typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
     }
     const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: data ? JSON.stringify(data) : undefined });
-    if (!r.ok) throw new Error(`YouTube Music answered ${r.status}`);
+    if (!r.ok) throw new Error(`${who} answered ${r.status}`);
     return r.json();
+  }
+
+  // A song's music video, for its visual: youtube.com's own search, then YouTube Music's videos.
+  async function searchVideos(q) {
+    q = String(q || '').trim();
+    if (!q) return [];
+    const why = [];
+    try {
+      const found = Y.parseVideoSearch(await http('POST', Y.VIDEO_SEARCH_URL, Y.videoSearchBody(q)));
+      if (found.length) return found.slice(0, 12);
+    } catch (e) {
+      why.push(e.message);
+    }
+    try {
+      const found = Y.parseMusicVideoSearch(await http('POST', Y.SEARCH_URL, Y.musicVideoSearchBody(q)));
+      if (found.length || !why.length) return found.slice(0, 12);
+    } catch (e) {
+      why.push(e.message);
+    }
+    throw new Error(`YouTube didn't answer the search (${why.join('; ')}). Check the internet connection, or paste the video's link instead.`);
   }
 
   // A plain web page (Spotify's player page), as text.
@@ -1664,6 +1686,7 @@
       return next;
     },
     search: searchSongs,
+    searchVideos,
     resolve: resolveLink,
     preview,
     findSongInfo: (track) => SI.search(track || {}, getJson),

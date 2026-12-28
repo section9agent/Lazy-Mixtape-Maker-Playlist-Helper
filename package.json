@@ -1,7 +1,7 @@
 {
   "name": "lmm-playlist-helper",
   "productName": "Lazy Mixtape Maker Playlist Helper",
-  "version": "0.7.8",
+  "version": "0.8.0",
   "description": "Companion app for Lazy Mixtape Maker: gathers songs from YouTube Music or your own files into one folder with an ordered playlist.",
   "main": "main/main.js",
   "author": "Emmanuel Hoachlander",
@@ -37,6 +37,7 @@
       "renderer/**",
       "shared/**",
       "build/icon.png",
+      "build/fileicons/**",
       "package.json"
     ],
     "asarUnpack": [
@@ -70,7 +71,57 @@
       ],
       "icon": "build/icon.png",
       "identity": null,
-      "category": "public.app-category.music"
+      "category": "public.app-category.music",
+      "fileAssociations": [
+        {
+          "ext": "lmmhelper",
+          "name": "Playlist helper session",
+          "description": "Playlist helper session",
+          "role": "Editor",
+          "rank": "Owner",
+          "icon": "build/fileicons/lmmhelper.icns"
+        },
+        {
+          "ext": "lmmpack",
+          "name": "Playlist helper song pack",
+          "description": "Playlist helper song pack",
+          "role": "Editor",
+          "rank": "Owner",
+          "icon": "build/fileicons/lmmpack.icns"
+        },
+        {
+          "ext": "lmm",
+          "name": "Lazy Mixtape Maker project",
+          "description": "Lazy Mixtape Maker project",
+          "role": "Editor",
+          "rank": "Alternate",
+          "icon": "build/fileicons/lmm.icns"
+        },
+        {
+          "ext": "milk",
+          "name": "MilkDrop preset",
+          "description": "MilkDrop preset",
+          "role": "Viewer",
+          "rank": "Alternate",
+          "icon": "build/fileicons/milk.icns"
+        },
+        {
+          "ext": "glsl",
+          "name": "Shader code (GLSL)",
+          "description": "Shader code (GLSL)",
+          "role": "Viewer",
+          "rank": "Alternate",
+          "icon": "build/fileicons/glsl.icns"
+        },
+        {
+          "ext": "frag",
+          "name": "Shader code (fragment shader)",
+          "description": "Shader code (fragment shader)",
+          "role": "Viewer",
+          "rank": "Alternate",
+          "icon": "build/fileicons/frag.icns"
+        }
+      ]
     },
     "linux": {
       "target": [

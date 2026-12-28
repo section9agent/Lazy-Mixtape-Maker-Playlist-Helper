@@ -265,6 +265,37 @@
     }
   }
 
+  // ---------- saved to a file or not ----------
+  // The list as it was last opened from or saved to a file, to tell whether opening another file would lose changes.
+  // (Auto save keeps the work in the app either way; this is about the file you'd send or open again.)
+  function listSig() {
+    let text = '';
+    try {
+      const o = JSON.parse(S.serialize(session()));
+      delete o.created;   // (times change on every save)
+      delete o.saved;
+      text = JSON.stringify(o);
+    } catch (e) {
+      return '';
+    }
+    let h = 0x811c9dc5;
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+    return `${text.length}:${h.toString(36)}`;
+  }
+  function markSaved() {
+    try {
+      localStorage.setItem('lmmh-file-sig', listSig());
+    } catch (e) { /* only a hint */ }
+  }
+  function unsavedChanges() {
+    if (!state.tracks.length) return false;
+    let was = null;
+    try {
+      was = localStorage.getItem('lmmh-file-sig');
+    } catch (e) { /* treat as unsaved */ }
+    return was !== listSig();
+  }
+
   async function setSession(s, quiet) {
     if (s.project && isDesktop) return openPlannedEdit(s, quiet);
     state.name = s.name === 'Untitled mixtape' ? '' : s.name;
@@ -492,8 +523,10 @@
         return;
       }
       enterProject({ ...res.project, file: state.project.file, hash: res.hash });
+      markSaved();
       $('btnOpenProject').classList.remove('hidden');
       log(`Saved. The project now has ${res.project.tracks.length} songs. The old version is in ${res.backup.split(/[\\/]/).pop()}.`, 'good');
+      return true;
     } finally {
       setBuilding(false);
     }
@@ -827,6 +860,9 @@
     const t = state.tracks[i];
     if (!t) return;
     Object.assign(info, { index: i, cover: t.cover, pending: {}, ownCover: null, token: info.token + 1 });
+    ytSearchToken++;   // an earlier song's music video search is left behind
+    $('visYtFound').classList.add('hidden');
+    $('visYtResults').textContent = '';
     const tok = info.token;
     $('infoTitle').value = t.title || '';
     $('infoArtist').value = t.artist || '';
@@ -1026,6 +1062,7 @@
     const yt = !!(vis.clip && vis.clip.youtube);
     sel.appendChild(opt('@clip', vis.clip && !yt ? `▶ Video clip: ${vis.clip.filename}` : '▶ A video clip of mine…'));
     sel.appendChild(opt('@yt', yt ? `▶ YouTube video: ${vis.clip.ytTitle || vis.clip.filename}` : '▶ A YouTube video…'));
+    sel.appendChild(opt('@ytfind', '🔎 Find its music video on YouTube…'));
     const lib = vis.lib || V.library([], state.shaders, {});   // (built-ins only until the library is read)
     if (vis.choice && !vis.choice.startsWith('@') && !lib.get(vis.choice)) {
       sel.appendChild(opt(vis.choice, `${vis.choice} (not in Lazy Mixtape Maker on this ${isDesktop ? 'computer' : 'phone'})`));
@@ -1446,6 +1483,7 @@
     const ytClip = vis.choice === '@clip' && vis.clip && vis.clip.youtube ? vis.clip : null;
     $('visClip').classList.toggle('hidden', vis.choice !== '@clip' || !!ytClip);
     $('visYtRow').classList.toggle('hidden', !ytClip && $('visSelect').value !== '@yt');
+    if ($('visYtRow').classList.contains('hidden')) $('visYtFound').classList.add('hidden');
     $('visNote').textContent = '';
     const c = vis.choice;
     if (ytClip) {
@@ -1624,6 +1662,14 @@
   $('visSelect').addEventListener('change', () => guard(async () => {
     const t = state.tracks[info.index];
     const before = vis.choice;
+    if ($('visSelect').value === '@ytfind') {
+      // search, and keep what the song has until a video is picked
+      $('visYtRow').classList.remove('hidden');
+      $('visSelect').value = vis.choice === '@clip' && vis.clip && vis.clip.youtube ? '@yt' : vis.choice;
+      updatePickButton();
+      await findMusicVideo(videoQuery());
+      return;
+    }
     if ($('visSelect').value === '@yt') {
       $('visYtRow').classList.remove('hidden');
       if (vis.clip && vis.clip.youtube) {
@@ -1660,26 +1706,94 @@
     await playAlong();
   }));
   // A YouTube video as the song's visual: kept as its link; the computer downloads it when it makes the mix.
-  $('visYtUse').addEventListener('click', () => guard(async () => {
+  // (title: known already when it was picked from the search)
+  async function useYoutube(url, knownTitle) {
     const t = state.tracks[info.index];
-    const url = $('visYtUrl').value.trim();
     const id = V.youtubeId(url);
     if (!id) throw new Error("That isn't a link to a YouTube video. Copy the link from the video's Share button and paste it here.");
     const watch = `https://www.youtube.com/watch?v=${id}`;
-    let title = '';
-    $('visNote').textContent = 'Looking the video up…';
-    try {
-      const found = await H.resolve(watch);
-      title = (found && found[0] && found[0].title) || '';
-    } catch (e) {
-      // the link still works without its title
+    $('visYtUrl').value = watch;
+    let title = knownTitle || '';
+    if (!title) {
+      $('visNote').textContent = 'Looking the video up…';
+      try {
+        const found = await H.resolve(watch);
+        title = (found && found[0] && found[0].title) || '';
+      } catch (e) {
+        // the link still works without its title
+      }
     }
     vis.clip = V.youtubeClip(watch, title);
     vis.choice = '@clip';
     fillVisualSelect(t);
     await showVisual();
     await playAlong();
-  }));
+  }
+  $('visYtUse').addEventListener('click', () => guard(() => useYoutube($('visYtUrl').value.trim())));
+
+  // Finding the song's music video: YouTube is searched for its artist and title plus "music video", and picking
+  // one of the videos found fills in its link as if it had been pasted.
+  let ytSearchToken = 0;
+  async function findMusicVideo(query) {
+    const box = $('visYtResults');
+    const tok = ++ytSearchToken;
+    $('visYtFound').classList.remove('hidden');
+    $('visYtQuery').value = query;
+    box.textContent = '';
+    box.appendChild(el('div', 'yt-msg', `Searching YouTube for "${query}"…`));
+    let found;
+    try {
+      if (!H.searchVideos) throw new Error('This version of the app has no YouTube search');
+      found = await H.searchVideos(query);
+    } catch (e) {
+      if (tok !== ytSearchToken) return;
+      box.textContent = '';
+      box.appendChild(el('div', 'yt-msg', `Couldn't search YouTube: ${String(e.message || e).replace(/\.?$/, '.')}`));
+      return;
+    }
+    if (tok !== ytSearchToken) return;
+    box.textContent = '';
+    if (!found.length) {
+      box.appendChild(el('div', 'yt-msg', 'YouTube found no videos for that. Change the words above and search again, or paste a link.'));
+      return;
+    }
+    const current = vis.clip && vis.clip.youtube ? V.youtubeId(vis.clip.youtube) : '';
+    for (const v of found) {
+      const b = el('button', `yt-hit${v.videoId === current ? ' chosen' : ''}`);
+      b.type = 'button';
+      b.setAttribute('role', 'listitem');
+      b.title = `Use "${v.title}" as this song's video`;
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.alt = '';
+      img.referrerPolicy = 'no-referrer';
+      // (no picture when offline: an empty dark box, not a broken-image mark)
+      img.addEventListener('error', () => { img.style.visibility = 'hidden'; }, { once: true });
+      img.src = v.thumb;
+      const text = el('span', 'yt-text');
+      text.append(el('span', 'yt-title', v.title || v.videoId), el('span', 'yt-by', [v.channel, v.length, v.views].filter(Boolean).join(' · ')));
+      b.append(img, text);
+      b.addEventListener('click', () => guard(async () => {
+        box.querySelectorAll('.yt-hit').forEach((x) => x.classList.toggle('chosen', x === b));
+        await useYoutube(v.url, v.title);
+      }));
+      box.appendChild(b);
+    }
+  }
+  // the artist and title as they stand in the box (edited or not)
+  const videoQuery = () => window.HelperYtMusic.musicVideoQuery({ artist: $('infoArtist').value, title: $('infoTitle').value, ...(!$('infoTitle').value.trim() ? { filename: (state.tracks[info.index] || {}).filename } : {}) });
+  $('visYtFind').addEventListener('click', () => guard(() => findMusicVideo(videoQuery())));
+  const searchTyped = () => {
+    const q = $('visYtQuery').value.trim();
+    if (q) guard(() => findMusicVideo(q));
+  };
+  $('visYtSearch').addEventListener('click', searchTyped);
+  $('visYtQuery').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();   // (Enter would close the song's box)
+      searchTyped();
+    }
+  });
   $('visYtUrl').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -2121,7 +2235,7 @@
   $('btnNew').addEventListener('click', () => {
     if (state.tracks.length && !confirm('Start a new, empty mixtape? Save this one first if you want to keep it.')) return;
     state.project = null;
-    setSession(S.create('', []), true);
+    setSession(S.create('', []), true).then(markSaved);
     saveDraft();
   });
   // The phone's Save progress: the session as it is, saved on the phone without packing any songs.
@@ -2130,6 +2244,7 @@
     const where = await H.saveProgress(session());
     await autoSaveNow();
     if (where) {
+      markSaved();
       log(`Progress saved: ${where}. The songs stay in the app, so they keep playing. Press "Save pack" when you're ready to send it to the computer.`, 'good');
       $('saveState').classList.remove('bad');
       $('saveState').textContent = `Progress saved at ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
@@ -2148,7 +2263,10 @@
         popup.close();
       }
     }
-    if (where) log(`Session saved: ${where}`, 'good');
+    if (where) {
+      markSaved();
+      log(`Session saved: ${where}`, 'good');
+    }
   }, e.currentTarget, isDesktop ? 'save the session' : 'save the pack'));
   $('btnSavePack').addEventListener('click', (e) => guard(async () => {
     if (!state.tracks.length) throw new Error('Add some songs first');
@@ -2161,6 +2279,7 @@
       setBuilding(false);
     }
     if (!r) return;
+    markSaved();
     const all = state.tracks.length;
     const list = (a) => a.slice(0, 10).join('; ') + (a.length > 10 ? `; and ${a.length - 10} more` : '');
     log(`Song pack saved: ${r.file} (${r.packed} of ${all} song file${all === 1 ? '' : 's'}, ${window.HelperSongPack.sizeText(r.size)}). Copy it to the phone and open it with "Open session".`, r.packed === all ? 'good' : '');
@@ -2175,6 +2294,32 @@
     if (r.missing.length) log(`Not found on this computer, so not in the pack: ${list(r.missing)}. If the file moved, remove the song and add it again from its new place.`, 'err');
     if (r.left.length) log(`No file on this computer to send for: ${list(r.left)}. They're still listed, but the phone can't play them.`, 'err');
   }, e.currentTarget, 'save the pack'));
+  // What an opened file turns into: a session, a song pack, a Lazy Mixtape Maker project, or visuals.
+  // asked: the person already chose to put it in place of the list on screen.
+  async function afterOpen(r, asked) {
+    if (!r) return;
+    if (r.type === 'visuals') {
+      vis.loaded = false;
+      log(r.count ? `Added ${r.count} visual${r.count === 1 ? '' : 's'} from Lazy Mixtape Maker. Pick one for a song in its ✎ box (${r.total} of your own in all).`
+        : `Those visuals were already here (${r.total} of your own in all).`, 'good');
+      return;
+    }
+    if (r.type === 'project') {
+      const p = r.project;
+      if (!asked && state.tracks.length && !confirm(`Open the Lazy Mixtape Maker project "${p.name}" in place of this list? Save this one first if you want to keep it.`)) return;
+      enterProject(p);
+      markSaved();
+      log(`Opened the project "${p.name}" with ${p.tracks.length} songs. Add, remove or move songs, then ${isDesktop ? 'press "Save to project"' : 'press "Save pack" and open the pack on your computer to save the changes into it'}.`, 'good');
+      return;
+    }
+    const s = r.session;
+    vis.loaded = false;   // a pack can bring visuals along
+    await setSession(s);
+    markSaved();
+    saveDraft();
+    if (s.tracks.some((t) => t.source === 'device') && isDesktop) log('This session has songs from the phone that weren\'t packed with it. Press "Find phone songs" to find them on this computer.');
+  }
+
   $('btnOpen').addEventListener('click', (e) => guard(async () => {
     // One button opens all three: a session, a song pack from the phone, or a project made in Lazy Mixtape Maker.
     let r;
@@ -2187,25 +2332,7 @@
         popup.close();
       }
     }
-    if (!r) return;
-    if (r.type === 'visuals') {
-      vis.loaded = false;
-      log(r.count ? `Added ${r.count} visual${r.count === 1 ? '' : 's'} from Lazy Mixtape Maker. Pick one for a song in its ✎ box (${r.total} of your own in all).`
-        : `Those visuals were already here (${r.total} of your own in all).`, 'good');
-      return;
-    }
-    if (r.type === 'project') {
-      const p = r.project;
-      if (state.tracks.length && !confirm(`Open the Lazy Mixtape Maker project "${p.name}" in place of this list? Save this one first if you want to keep it.`)) return;
-      enterProject(p);
-      log(`Opened the project "${p.name}" with ${p.tracks.length} songs. Add, remove or move songs, then ${isDesktop ? 'press "Save to project"' : 'press "Save pack" and open the pack on your computer to save the changes into it'}.`, 'good');
-      return;
-    }
-    const s = r.session;
-    vis.loaded = false;   // a pack can bring visuals along
-    await setSession(s);
-    saveDraft();
-    if (s.tracks.some((t) => t.source === 'device') && isDesktop) log('This session has songs from the phone that weren\'t packed with it. Press "Find phone songs" to find them on this computer.');
+    await afterOpen(r);
   }, e.currentTarget, 'open the file'));
 
   // ---------- phone songs ----------
@@ -2347,6 +2474,36 @@
   }
 
   $('btnSettings').addEventListener('click', openSettings);
+
+  // ---- which files open in the helper on a double-click (desktop) ----
+  async function showFileTypes() {
+    if (!isDesktop || !H.fileTypes) return;
+    const ft = await H.fileTypes().catch(() => null);
+    if (!ft) return;
+    const box = $('setFileTypes');
+    box.textContent = '';
+    for (const t of ft.types) {
+      const lab = el('label', 'check');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = t.ext;
+      cb.checked = ft.chosen.includes(t.ext);
+      lab.append(cb, ` .${t.ext}: ${t.name}${t.own ? '' : ' (adds the helper to "Open with" and leaves the app it opens in now as it is)'}`);
+      box.appendChild(lab);
+    }
+    $('fileTypesNote').textContent = ft.note || (ft.platform === 'win32'
+      ? 'Windows may ask once which app to use for a file type. Pick the helper there, or right-click a file, "Open with", and tick "Always".'
+      : 'Registered for you on this computer (no admin rights needed). If the helper is moved, open it once from its new place.');
+    $('setFileTypesBtn').disabled = ft.platform === 'darwin' || !!ft.note;
+  }
+  if (isDesktop) {
+    $('setFileTypesBtn').addEventListener('click', (e) => guard(async () => {
+      const chosen = [...document.querySelectorAll('#setFileTypes input:checked')].map((c) => c.value);
+      await H.setFileTypes(chosen);
+      await showFileTypes();
+      log(chosen.length ? `These files now open in the helper on a double-click or from "Open with": ${chosen.map((x) => `.${x}`).join(', ')}.` : 'No files are set to open in the helper now.', 'good');
+    }, e.currentTarget, 'set which files open in the helper'));
+  }
   $('btnOutDir').addEventListener('click', () => guard(async () => {
     const d = await H.pickDir('Where should mixtape folders go?');
     if (d) {
@@ -2731,6 +2888,60 @@
     }
   }, $('btnPasteShader'), 'add the pasted visual'));
 
+  // ---------- files opened from the system (double-click, "Open with") ----------
+  // One at a time, in the order they came.
+  let systemOpens = Promise.resolve();
+  function showTab(name) {
+    const tab = document.querySelector(`.tab[data-tab="${name}"]`);
+    if (tab && !tab.classList.contains('active')) tab.click();
+  }
+  async function openFromSystem(file) {
+    const name = String(file).split(/[\\/]/).pop();
+    const ext = (/\.([^.\\/]+)$/.exec(name) || [])[1] || '';
+    if (/^(milk|glsl|frag)$/i.test(ext)) {
+      // a visual: into the Shaders tab, the same as importing it there
+      showTab('shaders');
+      log(`Importing "${name}" into Visuals…`);
+      const got = await H.shadersReadFiles([file]);
+      await addImported(got, `"${name}"`);
+      return;
+    }
+    if (state.building) throw new Error(`Wait for the mixtape folder to finish building, then open "${name}" again`);
+    if (unsavedChanges()) {
+      const pick = await H.askBeforeOpening(file, state.name || 'Untitled mixtape');
+      if (pick === 'cancel') {
+        log(`Didn't open "${name}". The list on screen is as it was.`);
+        return;
+      }
+      if (pick === 'save') {
+        let saved;
+        if (state.project) saved = await saveToProject();
+        else {
+          saved = await H.saveSession(session());
+          if (saved) {
+            markSaved();
+            log(`Session saved: ${saved}`, 'good');
+          }
+        }
+        if (!saved) {
+          log(`"${state.name || 'This mixtape'}" wasn't saved, so "${name}" wasn't opened. Open it again when you're ready.`, 'err');
+          return;
+        }
+      }
+    }
+    log(`Opening "${name}"…`);
+    await afterOpen(await H.openSessionFile(file), true);
+  }
+  if (isDesktop && H.onOpenFile) {
+    const queue = (f) => {
+      systemOpens = systemOpens.then(() => guard(() => openFromSystem(f), null, `open "${String(f).split(/[\\/]/).pop()}"`)).catch(() => {});
+    };
+    H.onOpenFile(queue);
+    window.addEventListener('lmmh-started', () => {
+      H.pendingOpens().then((list) => list.forEach(queue)).catch(() => {});
+    }, { once: true });
+  }
+
   // ---------- tabs + start ----------
   document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => {
     document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
@@ -2781,6 +2992,9 @@
     window.addEventListener('pagehide', () => saveDraft(true));
     renderTracks();
     checkUpdates();
+    showFileTypes();
+    // files double-clicked before the window was ready can open now
+    window.dispatchEvent(new Event('lmmh-started'));
   }
 
   start();

@@ -218,6 +218,80 @@
     }
   }
 
+  // ---------- finding a song's music video (plain YouTube, for a song's visual) ----------
+  // YouTube's own web search API (the one youtube.com uses), "Videos" only. The answer lists videoRenderer rows.
+  const VIDEO_SEARCH_URL = 'https://www.youtube.com/youtubei/v1/search?prettyPrint=false';
+  const VIDEOS_FILTER = 'EgIQAQ%3D%3D';   // youtube.com's "Videos" filter (sp=EgIQAQ==)
+  const WEB_CONTEXT = { client: { clientName: 'WEB', clientVersion: '2.20251201.01.00', hl: 'en', gl: 'US' } };
+  // What to look for: the song's artist and title, then "music video".
+  function musicVideoQuery(t) {
+    const artist = String((t && t.artist) || '').trim();
+    const title = String((t && t.title) || '').trim() || String((t && t.filename) || '').replace(/\.[^.]+$/, '').trim();
+    return [artist, title, 'music video'].filter(Boolean).join(' ');
+  }
+  function videoSearchBody(query) {
+    return { context: WEB_CONTEXT, query, params: decodeURIComponent(VIDEOS_FILTER) };
+  }
+  function collectKey(node, key, out, depth = 0) {
+    if (!node || typeof node !== 'object' || depth > 60) return;
+    if (Array.isArray(node)) {
+      node.forEach((n) => collectKey(n, key, out, depth + 1));
+      return;
+    }
+    if (node[key]) {
+      out.push(node[key]);
+      return;
+    }
+    for (const k of Object.keys(node)) collectKey(node[k], key, out, depth + 1);
+  }
+  // [{ videoId, title, channel, duration (seconds), length ('4:15'), thumb, url }]
+  function parseVideoSearch(json) {
+    const rows = [];
+    collectKey(json, 'videoRenderer', rows);
+    const seen = new Set();
+    const out = [];
+    for (const r of rows) {
+      const id = r && r.videoId;
+      if (!/^[\w-]{11}$/.test(id || '') || seen.has(id)) continue;
+      // live streams and upcoming premieres have no length: not much use as a song's video
+      const length = (r.lengthText && (r.lengthText.simpleText || runsText(r.lengthText.runs))) || '';
+      if (!length) continue;
+      seen.add(id);
+      const thumbs = (r.thumbnail && r.thumbnail.thumbnails) || [];
+      out.push({
+        videoId: id,
+        title: (r.title && (r.title.simpleText || runsText(r.title.runs))) || '',
+        channel: runsText((r.ownerText || r.longBylineText || r.shortBylineText || {}).runs),
+        length,
+        duration: toSeconds(length),
+        views: (r.shortViewCountText && (r.shortViewCountText.simpleText || runsText(r.shortViewCountText.runs))) || '',
+        thumb: `https://i.ytimg.com/vi/${id}/mqdefault.jpg`,
+        thumbs: thumbs.map((x) => x.url).filter(Boolean),
+        url: `https://www.youtube.com/watch?v=${id}`,
+      });
+    }
+    return out;
+  }
+  // YouTube Music's own "Videos" section, as a second way when youtube.com's search doesn't answer.
+  const MUSIC_VIDEOS_FILTER = 'EgWKAQIQAWoMEA4QChADEAQQCRAF';
+  function musicVideoSearchBody(query) {
+    return { context: CONTEXT, query, params: MUSIC_VIDEOS_FILTER };
+  }
+  function parseMusicVideoSearch(json) {
+    return parseSearch(json).filter((t) => t.videoId).map((t) => ({
+      videoId: t.videoId,
+      title: t.title,
+      channel: t.artist || '',
+      length: t.duration ? `${Math.floor(t.duration / 60)}:${String(Math.round(t.duration % 60)).padStart(2, '0')}` : '',
+      duration: t.duration || 0,
+      views: '',
+      thumb: `https://i.ytimg.com/vi/${t.videoId}/mqdefault.jpg`,
+      thumbs: [],
+      url: `https://www.youtube.com/watch?v=${t.videoId}`,
+    }));
+  }
+
   return { SEARCH_URL, BROWSE_URL, searchBody, parseSearch, parseItem, videoIdFromUrl, toSeconds,
-    listFromUrl, browseBody, continuationBody, parseBrowse, browseAll };
+    listFromUrl, browseBody, continuationBody, parseBrowse, browseAll,
+    VIDEO_SEARCH_URL, musicVideoQuery, videoSearchBody, parseVideoSearch, musicVideoSearchBody, parseMusicVideoSearch };
 });

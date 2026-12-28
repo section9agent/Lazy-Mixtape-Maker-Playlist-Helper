@@ -130,6 +130,12 @@ whole song. A preview shows how it'll look, with the song's title card on top. T
 together: picking a visual starts the song with it, **■ Stop the song** stops both, and until the song plays the
 visual shows a still frame. When the song can't play in the preview, the visual stays still.
 
+**🔎 Find its music video** (both apps; also in the visual list as "Find its music video on YouTube…") searches
+YouTube for the song's artist and title followed by "music video", using what's in the box's Artist and Title fields
+right now. The results show each video's picture, title, channel, length and views; pick one and it fills in the
+YouTube link exactly as if you'd pasted it, so it's saved, previewed and downloaded the same way. Change the words
+in the search box and press Search (or Enter) to look again. Live streams are left out.
+
 In the song list, a line under each song's title and artist says what its video uses: **Own video**, **YouTube
 clip**, **External video** (a clip of your own, or a video other than the song's own), or the visual's name. Songs
 left on "Let Lazy Mixtape Maker choose" have no line.
@@ -305,6 +311,38 @@ Builds come from GitHub Actions as a draft release (Actions tab → **Build apps
 | macOS (Apple silicon) | `…-mac-arm64.zip`. The app isn't signed: if macOS says it's damaged, run `xattr -cr "/Applications/Lazy Mixtape Maker Playlist Helper.app"` |
 | Linux / Steam Deck | `…-linux-x86_64.AppImage` (make it executable and run), or the `.tar.gz` |
 | Android | `…-android.apk`: allow installs from your browser or file manager, then open it. From 0.7.1 on, a new version installs over the old one (coming from 0.7.0 or older, uninstall the old app once first) |
+
+## Opening files with a double-click (computer)
+
+The computer app has its own icons for the files it uses, and opens them when you double-click them:
+
+| File | Icon | Opens as |
+| --- | --- | --- |
+| `.lmmhelper` | SESSION (cyan) | a session, like **Open session** |
+| `.lmmpack` | PACK (pink) | a song pack, like **Open session** |
+| `.lmm` | LMM (purple) | a Lazy Mixtape Maker project to change |
+| `.milk` | MILK (green) | a MilkDrop preset, imported on the Shaders tab |
+| `.glsl`, `.frag` | GLSL, FRAG (orange) | Shadertoy code, imported on the Shaders tab |
+
+The helper's own two (`.lmmhelper`, `.lmmpack`) are set up the first time it starts. The other four belong to other
+apps, so they're only added when you tick them in **Settings → Files that open in the helper when double-clicked**,
+and even then the helper only joins **Open with**: whichever app opens them now keeps doing so. `.m3u8` isn't on the
+list: the helper writes those for Lazy Mixtape Maker but can't open them. `.zip`, `.json`, `.txt` and `.fs` are too
+general to take.
+
+If the helper is already open, the file opens in it (no second window). If the list on screen has changes that
+aren't saved to a file, it asks first: **Save this mixtape first**, **Open without saving** (the auto save still has
+it until the next change) or **Cancel**. Visual files never replace the list.
+
+What each system needs, since the downloads have no installer:
+
+- **Windows (zip):** unzip it where you want to keep it and start it once. It registers for you only (no admin
+  rights). The first double-click on a `.lmmpack` may ask which app to use: pick the helper and tick **Always**. If
+  you move the folder, start it once from the new place.
+- **Linux / Steam Deck (AppImage or tar.gz):** start it once in Desktop Mode. It adds a launcher, the file types and
+  icons under `~/.local/share` (for you only). If you move the AppImage, start it once from the new place.
+- **Mac (zip):** move the app to **Applications** and open it once (right-click → Open the first time, since it isn't
+  signed). macOS reads the file types from the app itself.
 
 ## Building it yourself
 

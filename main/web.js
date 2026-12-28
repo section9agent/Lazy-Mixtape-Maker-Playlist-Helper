@@ -9,13 +9,14 @@ async function getText(url, { timeoutMs = 20000 } = {}) {
 }
 
 async function postJson(url, body, { timeoutMs = 20000 } = {}) {
+  const site = new URL(url).origin;   // music.youtube.com, or www.youtube.com for the music video search
   const r = await fetch(url, {
     method: 'POST',
-    headers: { 'User-Agent': UA, 'Content-Type': 'application/json', Origin: 'https://music.youtube.com', Referer: 'https://music.youtube.com/' },
+    headers: { 'User-Agent': UA, 'Content-Type': 'application/json', Origin: site, Referer: `${site}/` },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!r.ok) throw new Error(`YouTube Music answered ${r.status}`);
+  if (!r.ok) throw new Error(`${/music\./.test(site) ? 'YouTube Music' : 'YouTube'} answered ${r.status}`);
   return r.json();
 }
 

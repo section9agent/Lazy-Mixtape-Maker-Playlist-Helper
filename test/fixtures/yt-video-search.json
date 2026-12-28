@@ -1,0 +1,208 @@
+{
+ "contents": {
+  "twoColumnSearchResultsRenderer": {
+   "primaryContents": {
+    "sectionListRenderer": {
+     "contents": [
+      {
+       "itemSectionRenderer": {
+        "contents": [
+         {
+          "videoRenderer": {
+           "videoId": "aaaaaaaaaaa",
+           "thumbnail": {
+            "thumbnails": [
+             {
+              "url": "https://i.ytimg.com/vi/aaaaaaaaaaa/hq720.jpg",
+              "width": 720,
+              "height": 404
+             }
+            ]
+           },
+           "title": {
+            "runs": [
+             {
+              "text": "GLUMLOT - Everhalls (Official Music Video)"
+             }
+            ]
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "GLUMLOT",
+              "navigationEndpoint": {}
+             }
+            ]
+           },
+           "lengthText": {
+            "simpleText": "4:15"
+           },
+           "shortViewCountText": {
+            "simpleText": "1.2M views"
+           }
+          }
+         },
+         {
+          "reelShelfRenderer": {
+           "items": []
+          }
+         },
+         {
+          "videoRenderer": {
+           "videoId": "bbbbbbbbbbb",
+           "thumbnail": {
+            "thumbnails": [
+             {
+              "url": "https://i.ytimg.com/vi/bbbbbbbbbbb/hq720.jpg",
+              "width": 720,
+              "height": 404
+             }
+            ]
+           },
+           "title": {
+            "runs": [
+             {
+              "text": "Everhalls (Original Soundtrack) [Visualizer]"
+             }
+            ]
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "GLUMLOT - Topic",
+              "navigationEndpoint": {}
+             }
+            ]
+           },
+           "lengthText": {
+            "simpleText": "4:16"
+           },
+           "shortViewCountText": {
+            "simpleText": "80K views"
+           }
+          }
+         },
+         {
+          "videoRenderer": {
+           "videoId": "ccccccccccc",
+           "thumbnail": {
+            "thumbnails": [
+             {
+              "url": "https://i.ytimg.com/vi/ccccccccccc/hq720.jpg",
+              "width": 720,
+              "height": 404
+             }
+            ]
+           },
+           "title": {
+            "runs": [
+             {
+              "text": "GLUMLOT LIVE now"
+             }
+            ]
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "GLUMLOT",
+              "navigationEndpoint": {}
+             }
+            ]
+           },
+           "shortViewCountText": {
+            "simpleText": "200 watching"
+           }
+          }
+         },
+         {
+          "videoRenderer": {
+           "videoId": "aaaaaaaaaaa",
+           "thumbnail": {
+            "thumbnails": [
+             {
+              "url": "https://i.ytimg.com/vi/aaaaaaaaaaa/hq720.jpg",
+              "width": 720,
+              "height": 404
+             }
+            ]
+           },
+           "title": {
+            "runs": [
+             {
+              "text": "duplicate"
+             }
+            ]
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "x",
+              "navigationEndpoint": {}
+             }
+            ]
+           },
+           "lengthText": {
+            "simpleText": "4:15"
+           },
+           "shortViewCountText": {
+            "simpleText": ""
+           }
+          }
+         },
+         {
+          "shelfRenderer": {
+           "content": {
+            "verticalListRenderer": {
+             "items": [
+              {
+               "videoRenderer": {
+                "videoId": "ddddddddddd",
+                "thumbnail": {
+                 "thumbnails": [
+                  {
+                   "url": "https://i.ytimg.com/vi/ddddddddddd/hq720.jpg",
+                   "width": 720,
+                   "height": 404
+                  }
+                 ]
+                },
+                "title": {
+                 "runs": [
+                  {
+                   "text": "Everhalls fan edit"
+                  }
+                 ]
+                },
+                "ownerText": {
+                 "runs": [
+                  {
+                   "text": "Somebody",
+                   "navigationEndpoint": {}
+                  }
+                 ]
+                },
+                "lengthText": {
+                 "simpleText": "1:02:03"
+                },
+                "shortViewCountText": {
+                 "simpleText": "3K views"
+                }
+               }
+              }
+             ]
+            }
+           }
+          }
+         }
+        ]
+       }
+      },
+      {
+       "continuationItemRenderer": {}
+      }
+     ]
+    }
+   }
+  }
+ }
+}
