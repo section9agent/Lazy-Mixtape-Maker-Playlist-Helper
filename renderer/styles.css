@@ -68,13 +68,11 @@ body::after { bottom: 0; height: var(--sab); }
   box-shadow: 0 0 24px rgba(41, 198, 255, 0.15);
 }
 .logo { display: flex; flex-direction: column; line-height: 1; white-space: nowrap; }
-.logo-main {
-  font-weight: 900; letter-spacing: 3px; font-size: 20px; font-style: italic;
-  background: linear-gradient(180deg, #fff 0%, var(--blue-hot) 45%, var(--blue-deep) 55%, var(--purple) 100%);
-  -webkit-background-clip: text; background-clip: text; color: transparent;
-  filter: drop-shadow(0 0 6px rgba(41, 198, 255, 0.7));
-}
-.logo-sub { font-family: var(--mono); color: var(--pink); letter-spacing: 4px; font-size: 11px; margin-top: 4px; text-shadow: 0 0 8px var(--pink); }
+/* the official logo (the same file as in Lazy Mixtape Maker) */
+.logo-img { display: block; height: 60px; width: auto; }
+.about-logo { margin: 0; }
+.about-logo .logo-img { height: 120px; margin: 0 auto; }
+.logo-sub { font-family: var(--mono); color: var(--pink); letter-spacing: 1.3px; font-size: 11px; margin-top: 5px; text-align: center; text-shadow: 0 0 8px var(--pink); }
 .mixname { display: flex; flex-direction: column; gap: 3px; flex: 1; max-width: 420px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 1px; }
 .top-actions { margin-left: auto; display: flex; gap: 6px; }
 
@@ -203,6 +201,7 @@ menu { display: flex; gap: 8px; justify-content: flex-end; margin: 6px 0 0; padd
   body { font-size: 13px; overflow: auto; }
   .panes { flex: none; }
   .topbar { flex-wrap: wrap; gap: 10px; padding: 10px 12px; }
+  .logo { flex-direction: row; align-items: center; gap: 14px; }
   .top-actions { margin-left: 0; flex-basis: 100%; flex-wrap: wrap; }
   .top-actions button { flex: 1; padding: 8px 6px; }
   .top-actions button.icon { flex: 0 0 40px; }

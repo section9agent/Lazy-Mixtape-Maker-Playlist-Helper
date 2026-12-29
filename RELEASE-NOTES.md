@@ -1,3 +1,10 @@
+## Lazy Mixtape Maker Playlist Helper 0.8.1
+
+**The new Lazy Mixtape Maker logo**
+
+- The computer and Android apps now show the new chrome-and-stripes logo, at the top and in the About box. Everything
+  else looks and works just as it did.
+
 ## Lazy Mixtape Maker Playlist Helper 0.8.0
 
 **Find a song's music video on YouTube, and the computer app's files get their own icons and open with a double-click**
