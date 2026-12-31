@@ -98,22 +98,31 @@
     }
 
     // A small still picture of a preset (a JPEG data: URL), or '' when it can't be drawn.
+    // One at a time: a picture that takes too long is given up on here, but the frame is still drawing it, so the next
+    // one waits until the frame has finished (or a minute has gone by). Sent straight away, they piled up in the
+    // frame and kept the graphics chip busy long after (on a slow one, until the graphics gave up).
+    let frameFree = Promise.resolve();
     async function snapshot(sh, opts = {}) {
       const msg = await presetMessage(sh, 'snapshot');
       if (typeof msg === 'string') return '';
-      Object.assign(msg, { at: opts.at || 4, w: opts.w || 160, h: opts.h || 90, maxMs: opts.maxMs || 2500 });
+      Object.assign(msg, { at: opts.at || 4, w: opts.w || 160, h: opts.h || 90, maxMs: opts.maxMs || 1000 });
+      const before = frameFree;
+      let free;
+      frameFree = new Promise((r) => { free = r; });
+      await Promise.race([before, new Promise((r) => setTimeout(r, 60000))]);
       const tok = msg.token;
-      const answer = new Promise((resolve) => {
+      const finished = new Promise((resolve) => {
         waiters.set(tok, resolve);
         setTimeout(() => {
           if (waiters.has(tok)) {
             waiters.delete(tok);
             resolve('');
           }
-        }, 20000);
+        }, 60000);
       });
+      finished.then(free);
       frame.contentWindow.postMessage(msg, '*');
-      const got = await answer;
+      const got = await Promise.race([finished, new Promise((r) => setTimeout(() => r(''), opts.giveUpMs || 20000))]);
       return got && got.url ? got.url : '';
     }
 

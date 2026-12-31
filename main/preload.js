@@ -54,6 +54,7 @@ contextBridge.exposeInMainWorld('helper', {
   shadersAdd: (list) => call('shaders:add', list),
   shadersForget: (id) => call('shaders:forget', id),
   thumbGet: (key) => call('thumbs:get', key),
+  thumbFromLmm: (id) => call('thumbs:fromLmm', id),
   autosave: (text) => call('autosave:write', text),
   autoload: () => call('autosave:read'),
   thumbPut: (key, url) => call('thumbs:put', key, url),

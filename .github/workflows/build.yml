@@ -40,7 +40,11 @@ jobs:
           elif [ -n "$INPUT_TAG" ]; then TAG="$INPUT_TAG";
           else TAG="v$(node -p "require('./package.json').version")-build.${GITHUB_RUN_NUMBER}"; fi
           if gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null | grep -q true; then gh release delete "$TAG" --yes; fi
-          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Lazy Mixtape Maker Playlist Helper $TAG" --notes-file RELEASE-NOTES.md
+          # only this version's notes, plus those of drafts since the last published release (the file keeps every version's)
+          LAST=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+          sh scripts/release-notes.sh "$LAST" > this-release.md
+          [ -s this-release.md ] || cp RELEASE-NOTES.md this-release.md
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Lazy Mixtape Maker Playlist Helper $TAG" --notes-file this-release.md
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
   desktop:

@@ -1,3 +1,18 @@
+## Lazy Mixtape Maker Playlist Helper 0.8.3
+
+**The visual list in a song's ✎ box opens straight away, and the app keeps answering while its pictures come in**
+
+- **Fixed:** opening the visual list could freeze the computer app (and slow the phone app), most of all with a
+  big visual library. It used to draw a picture of every visual that didn't have one yet, all at once, starting
+  MilkDrop's graphics afresh for each one, which on built-in graphics held up the whole window. Now only the
+  visuals you can see in the list get pictures, one at a time with pauses (longer while you scroll or click), and
+  the rest wait until you scroll to them. Closing the list stops the drawing.
+- **Your own MilkDrop presets use the pictures Lazy Mixtape Maker already drew** of them (computer), so most of
+  them need no drawing at all.
+- A visual that can't be drawn is remembered, so it isn't tried again every time. If MilkDrop pictures turn out
+  too slow for the graphics chip, the rest show their name instead until the app is started again.
+- Release notes now list only what's new since the last published version.
+
 ## Lazy Mixtape Maker Playlist Helper 0.8.2
 
 **Each song in a Lazy Mixtape Maker project gets its own file again (computer)**

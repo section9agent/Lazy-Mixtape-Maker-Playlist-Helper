@@ -669,6 +669,7 @@ app.whenReady().then(() => {
       return '';
     }
   });
+  handle('thumbs:fromLmm', (id) => visuals().lmmPicture(String(id || '')));
   handle('thumbs:put', (key, url) => {
     const f = thumbFile(key);
     const m = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(String(url || ''));

@@ -1083,7 +1083,60 @@
   // other visual (the MilkDrop presets, your own, ones you import) is drawn here once, as Lazy Mixtape Maker draws
   // its own pictures (the frame 4 seconds in), and kept, named by what decides its look, so a changed visual gets a
   // new picture.
-  const thumbs = { mem: new Map(), queue: [], queued: new Set(), busy: false, view: null, milk: null };
+  //
+  // Drawing a picture is heavy work for the graphics chip (a MilkDrop preset is drawn for 4 seconds of music), and
+  // while it draws, the window can't redraw itself. So pictures are drawn one at a time, only for the visuals that are
+  // on screen in the list, with a pause after each one (longer after a slow one, and while you're scrolling or
+  // clicking), and the rest are dropped when the list closes. A visual that can't be drawn is remembered, so it isn't
+  // tried again every time the list opens.
+  const thumbs = { mem: new Map(), queue: [], queued: new Set(), busy: false, view: null, milk: null, touched: 0, seen: null };
+  const NONE_KEY = 'lmmh-thumb-none';
+  const noPicture = (() => {
+    let set;
+    const load = () => {
+      if (set) return set;
+      try {
+        set = new Set(JSON.parse(localStorage.getItem(NONE_KEY) || '[]'));
+      } catch (e) {
+        set = new Set();
+      }
+      return set;
+    };
+    return {
+      has: (k) => load().has(k),
+      add(k) {
+        load().add(k);
+        try {
+          localStorage.setItem(NONE_KEY, JSON.stringify([...set].slice(-2000)));
+        } catch (e) { /* only a hint */ }
+      },
+    };
+  })();
+  for (const ev of ['pointerdown', 'wheel', 'keydown', 'touchstart']) window.addEventListener(ev, () => { thumbs.touched = performance.now(); }, { passive: true, capture: true });
+  // Pictures for the list's rows only once they're on screen.
+  function watchThumb(box, sh) {
+    if (!('IntersectionObserver' in window)) {
+      wantThumb(sh);
+      return;
+    }
+    if (!thumbs.seen) {
+      thumbs.seen = new IntersectionObserver((list) => {
+        for (const e of list) {
+          if (!e.isIntersecting) continue;
+          thumbs.seen.unobserve(e.target);
+          const it = (vis.lib || V.library([], state.shaders, {})).get(e.target.dataset.id);
+          if (it && e.target.isConnected) wantThumb(it);
+        }
+      }, { root: $('visItems'), rootMargin: '120px 0px' });
+    }
+    thumbs.seen.observe(box);
+  }
+  // The list closed: pictures not drawn yet are left for next time.
+  function dropThumbQueue() {
+    for (const sh of thumbs.queue) thumbs.queued.delete(thumbKey(sh));
+    thumbs.queue.length = 0;
+    if (thumbs.seen) thumbs.seen.disconnect();
+  }
   function cyrb(str) {
     let h1 = 0xdeadbeef;
     let h2 = 0x41c6ce57;
@@ -1107,14 +1160,17 @@
     if (/^(builtin|vlm):/.test(sh.id)) return `thumbs/${sh.id.replace(/[^A-Za-z0-9-]/g, '_')}.jpg`;
     if (sh.kind !== 'shadertoy' && sh.kind !== 'milkdrop') return null;
     const k = thumbKey(sh);
-    return thumbs.mem.has(k) ? thumbs.mem.get(k) : '';
+    if (thumbs.mem.has(k)) return thumbs.mem.get(k);
+    return noPicture.has(k) ? null : '';
   }
   // Gets a picture that was drawn before, or has it drawn.
   async function wantThumb(sh) {
     const k = thumbKey(sh);
     if (thumbs.mem.has(k) || thumbs.queued.has(k)) return;
     thumbs.queued.add(k);
-    const kept = H.thumbGet ? await H.thumbGet(k).catch(() => '') : '';
+    // (Lazy Mixtape Maker's own picture of one of your presets first, then one the helper kept)
+    const kept = (sh.kind === 'milkdrop' && H.thumbFromLmm ? await H.thumbFromLmm(sh.id).catch(() => '') : '')
+      || (H.thumbGet ? await H.thumbGet(k).catch(() => '') : '');
     if (kept) {
       thumbs.queued.delete(k);
       thumbs.mem.set(k, kept);
@@ -1129,19 +1185,34 @@
     thumbs.busy = true;
     try {
       while (thumbs.queue.length) {
+        // (wait while you're scrolling or clicking, so the window answers you first)
+        while (performance.now() - thumbs.touched < 600) await new Promise((r) => setTimeout(r, 200));
         const sh = thumbs.queue.shift();
+        if (!sh) break;
         const k = thumbKey(sh);
         let url = '';
+        const t1 = performance.now();
+        if (sh.kind === 'milkdrop' && thumbs.milkOff) {
+          // (this graphics chip struggled with one already: the rest show their label until the app starts again)
+          thumbs.queued.delete(k);
+          showThumb(sh.id, null);
+          continue;
+        }
         try {
           url = await drawThumb(sh);
         } catch (e) {
           url = '';
         }
+        const took = performance.now() - t1;
+        if (sh.kind === 'milkdrop' && took > 15000) thumbs.milkOff = true;
         thumbs.queued.delete(k);
         thumbs.mem.set(k, url || null);
         if (url && H.thumbPut) await H.thumbPut(k, url).catch(() => false);
+        else if (!url) noPicture.add(k);
         showThumb(sh.id, url || null);
-        await new Promise((r) => setTimeout(r, 30));   // (lets the screen keep up between pictures)
+        // a pause as long as the picture took (at least a quarter second), so the window can catch up
+        await new Promise((r) => setTimeout(r, Math.min(3000, Math.max(250, took))));
+        if (window.requestIdleCallback) await new Promise((r) => requestIdleCallback(() => r(), { timeout: 1000 }));
       }
     } finally {
       thumbs.busy = false;
@@ -1151,7 +1222,7 @@
     if (sh.kind === 'milkdrop') {
       if (!window.MilkView) return '';
       if (!thumbs.milk) thumbs.milk = window.MilkView.create($('thumbMilk'));
-      return thumbs.milk.snapshot(sh, { at: 4, w: 160, h: 90, maxMs: 2500 });
+      return thumbs.milk.snapshot(sh, { at: 4, w: 160, h: 90, maxMs: 1000 });
     }
     if (sh.kind && sh.kind !== 'shadertoy') return '';
     if (!window.ShaderView || !window.ShaderView.supported()) return '';
@@ -1170,12 +1241,12 @@
     } else url = await mediaResolver(sh);
     try {
       if (thumbs.view.load(sh, url)) return '';
-      return await thumbs.view.snapshot({ at: 4, w: 160, h: 90, maxMs: 2500 });
+      return await thumbs.view.snapshot({ at: 4, w: 160, h: 90, maxMs: 1500 });
     } finally {
       free();
     }
   }
-  function thumbBox(value) {
+  function thumbBox(value, inList) {
     const box = el('span', 'vt');
     box.dataset.id = value;
     const icon = { '': 'AUTO', '@video': '▶', '@clip': '▶', '@yt': 'YT' }[value];
@@ -1197,7 +1268,8 @@
       box.textContent = sh ? (sh.kind === 'milkdrop' ? 'MILK' : '◈') : '?';
     } else {
       box.classList.add('wait');
-      wantThumb(sh);
+      if (inList) watchThumb(box, sh);
+      else wantThumb(sh);
     }
     return box;
   }
@@ -1229,6 +1301,7 @@
     const sel = $('visSelect');
     const find = $('visFind').value.trim().toLowerCase();
     const items = $('visItems');
+    if (thumbs.seen) thumbs.seen.disconnect();
     items.textContent = '';
     const row = (o) => {
       if (find && !o.textContent.toLowerCase().includes(find)) return null;
@@ -1236,7 +1309,7 @@
       r.setAttribute('role', 'option');
       r.tabIndex = 0;
       r.dataset.value = o.value;
-      r.append(thumbBox(o.value), el('span', 'vn', o.textContent));
+      r.append(thumbBox(o.value, true), el('span', 'vn', o.textContent));
       return r;
     };
     for (const c of sel.children) {
@@ -1255,7 +1328,10 @@
   function openVisList(open) {
     $('visList').classList.toggle('hidden', !open);
     $('visPick').setAttribute('aria-expanded', String(!!open));
-    if (!open) return;
+    if (!open) {
+      dropThumbQueue();
+      return;
+    }
     $('visFind').value = '';
     renderVisList();
     const on = $('visItems').querySelector('.vi.on');
@@ -1890,6 +1966,7 @@
     vis.token++;
     stopSong();
     stopStage();
+    if (!$('visList').classList.contains('hidden')) openVisList(false);   // (and pictures not drawn yet wait for next time)
   }
 
   $('btnApplyInfo').addEventListener('click', (e) => guard(async () => {

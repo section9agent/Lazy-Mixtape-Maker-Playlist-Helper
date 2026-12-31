@@ -406,7 +406,9 @@ body.drag-on { overscroll-behavior: none; }
 .vis-items .vi:hover, .vis-items .vi:focus-visible { background: rgba(60, 140, 255, 0.14); outline: none; }
 .vis-items .vi.on { border-color: #4aa8ff; background: rgba(60, 140, 255, 0.2); }
 .vis-items .vi .vn { flex: 1; min-width: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.thumb-maker { position: fixed; left: -10000px; top: 0; width: 320px; height: 180px; border: 0; pointer-events: none; }
+/* The frame that draws MilkDrop pictures stays on the screen (a speck you can't see), because the browser slows a
+   frame that's off the screen right down: converting one preset could take 20 seconds there instead of a second. */
+.thumb-maker { position: fixed; left: 0; bottom: 0; width: 16px; height: 9px; border: 0; opacity: 0.01; pointer-events: none; z-index: 0; }
 .save-state { text-transform: none; letter-spacing: 0; font-size: 11px; color: var(--muted); min-height: 14px; }
 .save-state.bad { color: var(--pink, #ff5fc8); }
 

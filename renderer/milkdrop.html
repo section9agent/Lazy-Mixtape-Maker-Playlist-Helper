@@ -109,6 +109,22 @@
 
   // A small still picture of a preset (the frame `at` seconds in, to the stand-in beat), on a canvas of its own so
   // the live preview isn't disturbed. Answers a JPEG data: URL.
+  // One drawing surface for every picture, made once: a new one for each picture made the graphics card build a fresh
+  // WebGL context and all of Butterchurn's programs every time, which on a modest or built-in graphics chip held up
+  // the whole app's drawing for seconds per picture (and could lose the graphics altogether).
+  const SNAP_W = 256;
+  const SNAP_H = 144;
+  let snap = null;
+  function snapViz(B) {
+    if (snap && !snap.gl.isContextLost()) return snap;
+    const c = document.createElement('canvas');
+    c.width = SNAP_W;
+    c.height = SNAP_H;
+    const v = B.createVisualizer(new OfflineAudioContext(2, 44100, 44100), c, { width: SNAP_W, height: SNAP_H, pixelRatio: 1, textureRatio: 1 });
+    snap = { c, v, gl: c.getContext('webgl2') };
+    return snap;
+  }
+
   async function snapshot(m) {
     let preset = m.preset;
     if (!preset && m.milk) {
@@ -121,11 +137,13 @@
     if (!B) throw new Error("Butterchurn didn't load");
     const w = m.w || 160;
     const h = m.h || 90;
-    // drawn at a normal preview size (MilkDrop's warp and blur don't work at thumbnail size), then made small
-    const c = document.createElement('canvas');
-    c.width = 384;
-    c.height = 216;
-    const v = B.createVisualizer(new OfflineAudioContext(2, 44100, 44100), c, { width: 384, height: 216, pixelRatio: 1, textureRatio: 1 });
+    const { c, v, gl } = snapViz(B);
+    const finish = () => { if (gl) gl.finish(); };
+    const resize = (x, y) => {
+      c.width = x;
+      c.height = y;
+      v.setRendererSize(x, y);
+    };
     const images = await presetImages(m.images);
     if (Object.keys(images).length) {
       v.loadExtraImages(images);
@@ -133,26 +151,72 @@
     }
     v.loadPreset(preset, 0);
     const l = new Uint8Array(N);
-    const n = Math.max(1, Math.round((m.at || 4) * 30));
-    let busy = 0;
-    for (let i = 0; i < n; i++) {
-      const t1 = performance.now();
-      standIn(i / 30, l);
-      v.render({ audioLevels: { timeByteArray: l, timeByteArrayL: l, timeByteArrayR: l }, elapsedTime: 1 / 30 });
-      busy += performance.now() - t1;
-      if (busy > (m.maxMs || 2500)) break;
-      if (i % 6 === 5 && i < n - 1) await breath();   // (the app stays usable while it draws; never after the last frame, which is the picture)
+    const FPS = 15;
+    const at = m.at || 4;
+    const limit = m.maxMs || 1000;
+    // A first frame on a small surface, to see how hard this preset works the graphics chip: some presets take so long
+    // per frame on a modest or built-in chip that drawing them at full size would tie it up (and the whole window's
+    // drawing with it) for many seconds, or make the graphics give up altogether. Those are drawn smaller, so each
+    // frame stays short, and a preset too heavy even for that gets no picture (its name is shown instead).
+    const PROBE_W = 64;
+    const PROBE_H = 36;
+    resize(PROBE_W, PROBE_H);
+    standIn(0, l);
+    v.render({ audioLevels: { timeByteArray: l, timeByteArrayL: l, timeByteArrayR: l }, elapsedTime: 1 / FPS });
+    finish();   // (the first frame builds the preset's programs; the second shows how long a frame takes)
+    standIn(1 / FPS, l);
+    let t1 = performance.now();
+    v.render({ audioLevels: { timeByteArray: l, timeByteArrayL: l, timeByteArrayR: l }, elapsedTime: 1 / FPS });
+    finish();
+    const probe = performance.now() - t1;
+    if (probe > 120) {
+      return '';
     }
+    // the largest size whose frames should take no more than about 40 ms (frame time grows with the pixels)
+    let scale = 1;
+    for (const s of [4, 2, 1]) {
+      if (probe * s * s <= 40) {
+        scale = s;
+        break;
+      }
+    }
+    await breath();
+    const W = PROBE_W * scale;
+    const H = PROBE_H * scale;
+    resize(W, H);
+    const n = Math.max(1, Math.round(at * FPS));
+    let drawing = 0;
+    // every frame is waited for, so one that suddenly gets slow (some presets grow heavier with the music) stops the
+    // drawing there, with the picture it has so far
+    for (let i = 2; i < n; i++) {
+      t1 = performance.now();
+      standIn(i / FPS, l);
+      v.render({ audioLevels: { timeByteArray: l, timeByteArrayL: l, timeByteArrayR: l }, elapsedTime: 1 / FPS });
+      finish();
+      const took = performance.now() - t1;
+      drawing += took;
+      if (drawing > limit || took > 150) break;
+      if (i < n - 1) await breath();   // (the app stays usable while it draws; never after the last frame, which is the picture)
+    }
+    // The picture is read straight out of the drawing (and made small on canvases kept off the graphics chip): copying
+    // the WebGL canvas onto another canvas could leave the graphics chip waiting for many seconds on some presets.
+    const px = new Uint8Array(W * H * 4);
+    gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const full = document.createElement('canvas');
+    full.width = W;
+    full.height = H;
+    const fx = full.getContext('2d', { willReadFrequently: true });
+    const img = fx.createImageData(W, H);
+    for (let y = 0; y < H; y++) img.data.set(px.subarray((H - 1 - y) * W * 4, (H - y) * W * 4), y * W * 4);   // (WebGL rows run bottom to top)
+    for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
+    fx.putImageData(img, 0, 0);
     const small = document.createElement('canvas');
     small.width = w;
     small.height = h;
-    const x = small.getContext('2d');
+    const x = small.getContext('2d', { willReadFrequently: true });
     x.imageSmoothingQuality = 'high';
-    x.drawImage(c, 0, 0, w, h);
-    const url = small.toDataURL('image/jpeg', 0.82);
-    const lose = c.getContext('webgl2') && c.getContext('webgl2').getExtension('WEBGL_lose_context');
-    if (lose) lose.loseContext();
-    return url;
+    x.drawImage(full, 0, 0, w, h);
+    return small.toDataURL('image/jpeg', 0.82);
   }
 
   async function load(m) {

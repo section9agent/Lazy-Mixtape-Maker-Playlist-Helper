@@ -38,6 +38,22 @@ function sizeOf(p) {
   }
 }
 
+// The picture Lazy Mixtape Maker drew of a MilkDrop preset (lazy_mixtape_maker/thumbs.py), if it has drawn one: it
+// keeps them in <its data folder>/thumbnails, named by a fingerprint of what decides the look. The helper uses that
+// picture rather than drawing its own, because drawing one keeps the graphics chip busy (on a modest chip, the whole
+// window can stop redrawing for a while). Only for presets: their look is just their text, so the name can be worked
+// out exactly the way Lazy Mixtape Maker works it out (Python's json.dumps of the same list).
+function pyStr(s) {
+  return JSON.stringify(String(s)).replace(/[\u0080-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+function lmmPictureNames(kind, source) {
+  const crypto = require('crypto');
+  return [true, false].map((autoInput) => {
+    const look = `[1, [256, 144], 4.0, ${pyStr(kind)}, ${pyStr(source)}, [], [], ${autoInput}]`;
+    return `${crypto.createHash('sha1').update(look, 'utf8').digest('hex').slice(0, 24)}.jpg`;
+  });
+}
+
 class Library {
   constructor(dir = dataDir()) {
     this.dir = dir;
@@ -45,6 +61,27 @@ class Library {
     this.shaders = [];
     this.where = new Map();   // id -> the .json file
     this.reload();
+  }
+
+  // Lazy Mixtape Maker's own picture of one of your MilkDrop presets, as a data: URL, or '' when it hasn't drawn one.
+  lmmPicture(id) {
+    const f = this.where.get(String(id));
+    if (!f) return '';
+    let d;
+    try {
+      d = JSON.parse(fs.readFileSync(f, 'utf8'));
+    } catch (e) {
+      return '';
+    }
+    if (!d || d.kind !== 'milkdrop' || typeof d.source !== 'string' || (Array.isArray(d.passes) && d.passes.length)) return '';
+    for (const n of lmmPictureNames(d.kind, d.source)) {
+      const p = path.join(this.dir, 'thumbnails', n);
+      try {
+        const b = fs.readFileSync(p);
+        if (b.length > 100 && b.length < 2_000_000) return `data:image/jpeg;base64,${b.toString('base64')}`;
+      } catch (e) { /* not drawn yet */ }
+    }
+    return '';
   }
 
   reload() {
@@ -267,4 +304,4 @@ function vlmThumb(dir, id) {
   return isFile(f) ? f : null;
 }
 
-module.exports = { dataDir, Library, findVlmThumbs, vlmThumb, EMBED_MAX };
+module.exports = { lmmPictureNames, dataDir, Library, findVlmThumbs, vlmThumb, EMBED_MAX };
