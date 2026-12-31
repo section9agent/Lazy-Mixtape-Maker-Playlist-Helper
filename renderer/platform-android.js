@@ -762,24 +762,75 @@
     return { ...base, where: { directory: 'DATA', path: k.path, offset: 0 }, read: (a, b) => readBytes('DATA', k.path, a, Math.min(b, k.size) - a) };
   }
 
-  // Something the player can play for a kept song. A private copy streams from the app's storage; a song inside
-  // a saved pack is read out of the pack first.
-  const packPreviewUrl = {};   // one for the song, one for a clip, so playing one doesn't stop the other
+  // Something the player can play for a kept song. A private copy streams from the app's storage. A song or clip
+  // inside a saved pack is copied out of the pack by the app's own code into a playing file (a few seconds for a
+  // big music video; it used to be read through this page into memory, which took far longer and could fail on a
+  // big video), and that file plays and seeks like any other. The last few stay, so a song and its video, or the
+  // box and the list's preview, don't take each other's file away.
+  const PLAY_DIR = 'playing';
+  const playFiles = new Map();   // key -> { url, path, at }
+  const packPreviewUrl = {};   // (only without the app's own copying: read through the page, one per slot)
   async function keptPlayable(key, slot = 'song') {
     const k = keptIndex()[key];
     if (!k) return null;
     if (!k.pack) return k.uri && Cap && Cap.convertFileSrc ? Cap.convertFileSrc(k.uri) : null;
+    const have = playFiles.get(key);
+    if (have) {
+      have.at = Date.now();
+      return have.url;
+    }
+    const gone = () => new Error(`This song was in the pack ${k.pack.split('/').pop()}, but the pack isn't there any more (or was changed). Open a pack with this song, or add the song again from the phone.`);
+    if (hasNative('copyParts') && Cap && Cap.convertFileSrc) {
+      let packUri = '';
+      try {
+        packUri = (await P.Filesystem.getUri({ path: k.pack, directory: 'DOCUMENTS' })).uri;
+      } catch (e) {
+        throw gone();
+      }
+      const ext = (/\.[A-Za-z0-9]{1,5}$/.exec(k.name || '') || [''])[0].toLowerCase();
+      const path = `${PLAY_DIR}/${String(key).replace(/[^\w.-]/g, '_').slice(0, 60)}${ext}`;
+      let r;
+      try {
+        r = await nativeJob('copyParts', { uri: packUri, items: [{ offset: k.start, length: k.size, directory: 'CACHE', path }], note: 'Getting the song ready to play' });
+      } catch (e) {
+        if (e && e.code === 'NOSPACE') throw new Error(`There isn't space on the phone to play this from its pack (it needs ${Pack.sizeText ? Pack.sizeText(k.size) : `${Math.round(k.size / 1e6)} MB`}). Free some space and try again.`);
+        throw gone();
+      }
+      const uri = r && r.uris && r.uris[0];
+      if (uri) {
+        playFiles.set(key, { url: Cap.convertFileSrc(uri), path, at: Date.now() });
+        // keep the 3 most recent: anything older is deleted
+        const old = [...playFiles.entries()].sort((a, b) => b[1].at - a[1].at).slice(3);
+        for (const [ok, ov] of old) {
+          playFiles.delete(ok);
+          P.Filesystem.deleteFile({ path: ov.path, directory: 'CACHE' }).catch(() => {});
+        }
+        return playFiles.get(key).url;
+      }
+    }
     const src = keptSource(key);
     const parts = [];
     const STEP = 3 * 1024 * 1024;
     try {
       for (let off = 0; off < src.size; off += STEP) parts.push(await src.read(off, Math.min(off + STEP, src.size)));
     } catch (e) {
-      throw new Error(`This song was in the pack ${k.pack.split('/').pop()}, but the pack isn't there any more (or was changed). Open a pack with this song, or add the song again from the phone.`);
+      throw gone();
     }
-    if (packPreviewUrl[slot]) URL.revokeObjectURL(packPreviewUrl[slot]);
-    packPreviewUrl[slot] = URL.createObjectURL(new Blob(parts, { type: k.type || '' }));
-    return packPreviewUrl[slot];
+    // (not taken away while something may still be playing it: replaced only by another file for the same slot)
+    if (packPreviewUrl[slot] && packPreviewUrl[slot].key !== key) URL.revokeObjectURL(packPreviewUrl[slot].url);
+    packPreviewUrl[slot] = { key, url: URL.createObjectURL(new Blob(parts, { type: k.type || '' })) };
+    return packPreviewUrl[slot].url;
+  }
+  // what a kept file is, for a message when it won't play
+  function fileFacts(key) {
+    const k = keptIndex()[key] || {};
+    return { name: k.name || '', size: Number(k.size) || 0, type: k.type || '', fromPack: !!k.pack };
+  }
+  // playing files left from last time
+  async function clearPlayFiles() {
+    try {
+      await P.Filesystem.rmdir({ path: PLAY_DIR, directory: 'CACHE', recursive: true });
+    } catch (e) { /* none */ }
   }
 
   // Every song file the phone has: picked this run, or kept (read only when the pack is built).
@@ -1080,6 +1131,7 @@
     await finishCutShortSave();
     await pruneKept();
     await clearOldCachePacks();
+    if (!playFiles.size) await clearPlayFiles();
     try {
       const list = await P.Filesystem.readdir({ path: KEEP_DIR, directory: 'DOCUMENTS' });
       for (const f of list.files || []) {

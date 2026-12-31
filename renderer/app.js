@@ -957,7 +957,12 @@
         } catch (e) {
           if (tok === player.token) note.textContent = e.message || String(e);
         }
-      } else note.textContent = 'This file can\'t be played here, but Lazy Mixtape Maker can still use it.';
+      } else {
+        const code = v.error ? v.error.code : 0;
+        const ext = (/\.([A-Za-z0-9]{1,5})$/.exec(t.filename || t.path || '') || ['', ''])[1].toUpperCase();
+        const why = { 2: "the file couldn't be read", 3: "the video in it couldn't be decoded (it may use a codec like HEVC or AV1)", 4: `this player can't play ${ext ? `${ext} files like this one` : 'this kind of file'}` }[code];
+        note.textContent = `This file can't be played here${why ? `: ${why}` : ''}, but Lazy Mixtape Maker can still use it.`;
+      }
     });
     v.src = m.url;
     box.append(v, mediaBar(v));
@@ -2066,28 +2071,59 @@
       return;
     }
     if (c === '@video' || c === '@clip') {
+      const fname = c === '@clip' ? (vis.clip && vis.clip.filename) || 'the clip' : t.filename || (t.path ? String(t.path).split(/[\\/]/).pop() : '') || "the song's video";
+      const fsize = c === '@clip' ? (vis.clip && vis.clip.size) || 0 : t.size || 0;
+      const sizeText = fsize ? ` (${fsize >= 1e9 ? `${(fsize / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(fsize / 1e6))} MB`})` : '';
+      // a big video from a pack takes a moment to get ready: say so rather than show a black box
+      stageMode('', `Loading the video ${fname}${sizeText}…`);
       let url = '';
+      let why = '';
+      const getUrl = async () => (c === '@clip' ? (vis.clip ? (vis.clip.url || (H.clipUrl ? await H.clipUrl(vis.clip) : '')) : '') : songMedia(t));
       try {
-        if (c === '@clip') url = vis.clip ? (vis.clip.url || (H.clipUrl ? await H.clipUrl(vis.clip) : '')) : '';
-        else url = await songMedia(t);
+        url = await getUrl();
       } catch (e) {
         url = '';
+        why = e.message || String(e);
       }
       if (tok !== vis.token) return;
       if (!url) {
-        stageMode('', c === '@clip'
+        stageMode('', why || (c === '@clip'
           ? (vis.clip ? `The clip "${vis.clip.filename}" isn't on this ${isDesktop ? 'computer' : 'phone'} right now, so it can't be shown. Choose it again to see it.` : 'Choose a video clip. It plays on a loop, without its sound, while this song plays.')
-          : "The song's own video can't be shown here, but Lazy Mixtape Maker will use it.");
+          : "The song's own video can't be shown here, but Lazy Mixtape Maker will use it."));
         return;
       }
       const v = $('visVideo');
       v.muted = true;
       v.loop = c === '@clip';
+      v.preload = 'auto';
       v.src = url;
       vis.kind = c === '@clip' ? 'video' : 'own';
-      stageMode('video', '');
-      v.onerror = () => {
-        if (tok === vis.token) stageMode('', "This video can't be played in the preview, but Lazy Mixtape Maker can still use it.");
+      const shown = () => { if (tok === vis.token && vis.kind) stageMode('video', ''); };
+      if (v.readyState >= 2) shown();
+      else v.addEventListener('loadeddata', shown, { once: true });
+      let retried = false;
+      v.onerror = async () => {
+        if (tok !== vis.token) return;
+        const code = v.error ? v.error.code : 0;
+        // a read that broke off: get the file again, once
+        if (!retried && (code === 2 || code === 1)) {
+          retried = true;
+          try {
+            const again = await getUrl();
+            if (tok === vis.token && again) {
+              v.src = again;
+              return;
+            }
+          } catch (e) { /* says why below */ }
+        }
+        if (tok !== vis.token) return;
+        const ext = (/\.([A-Za-z0-9]{1,5})$/.exec(fname) || ['', ''])[1].toUpperCase();
+        const reason = {
+          2: `the ${isDesktop ? 'computer' : 'phone'} couldn't read the file`,
+          3: `the ${isDesktop ? 'computer' : 'phone'} couldn't decode the video in it (it may use a codec this ${isDesktop ? 'computer' : 'phone'}'s player doesn't have, like HEVC or AV1)`,
+          4: `this ${isDesktop ? 'computer' : 'phone'}'s player can't play ${ext ? `${ext} files` : 'this kind of file'}${/^(MKV|AVI|WMV|FLV|MOV)$/.test(ext) ? ' (an MP4 copy of it would play)' : ' with the codec this one uses (HEVC and AV1 often don\'t play on phones; an H.264 MP4 copy would)'}`,
+        }[code] || 'the player stopped with no reason given';
+        stageMode('', `${fname}${sizeText} can't be played in the preview: ${reason}${v.error && v.error.message ? ` [${v.error.message}]` : ''}. Lazy Mixtape Maker can still use it.`);
       };
       $('visNote').textContent = c === '@clip'
         ? 'The clip loops, silent, for as long as the song plays. It is saved with the mix (copied into its "clips" folder).'

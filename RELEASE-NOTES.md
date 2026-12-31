@@ -1,3 +1,18 @@
+## Lazy Mixtape Maker Playlist Helper 0.8.8
+
+**Videos in the phone's song info box**
+
+- Songs and clips that play from a pack saved on the phone (in Documents/LMM Playlist Helper) used to be read whole
+  through the app's page into memory before they could show: slow for a big music video or clip, and a big one could
+  fail with "This video can't be played in the preview". The app's own code now copies the file out of the pack in
+  one go into a playing file the player streams and seeks in, keeping the last 3 and deleting them on the next start.
+  Playing the song no longer takes the box's video file away either.
+- While a video gets ready the box says "Loading the video NAME (SIZE)…" instead of showing a black box.
+- When a video really can't play, the message says why: the file couldn't be read, the phone couldn't decode it
+  (a codec like HEVC or AV1), or the phone's player doesn't play that kind of file (MKV, AVI and the like; an H.264
+  MP4 copy would play), with the file's name and size. A read that broke off is tried once more first.
+- The same reasons show in the preview player under the song list.
+
 ## Lazy Mixtape Maker Playlist Helper 0.8.7
 
 **Undo**
