@@ -1,3 +1,16 @@
+## Lazy Mixtape Maker Playlist Helper 0.8.4
+
+**A progress window on the computer too**
+
+- The computer app now shows the same kind of progress window as the phone while it works: the overall
+  percentage, the step it's on, and the song it's working on. It opens for **Build mixtape folder**, **Save pack**,
+  **Save to project**, opening a session, song pack or project (including by double-click), adding songs from a
+  YouTube or Spotify link, **Find phone songs** and **Put song info into a saved mix…**. It only appears when the
+  work takes more than a moment, never over a file dialog.
+- **Stop** in the window stops a build, a pack being saved or a project being saved, like the Stop button beside
+  Build.
+- The log under the song list still says everything as before.
+
 ## Lazy Mixtape Maker Playlist Helper 0.8.3
 
 **The visual list in a song's ✎ box opens straight away, and the app keeps answering while its pictures come in**

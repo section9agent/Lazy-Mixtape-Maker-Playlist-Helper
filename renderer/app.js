@@ -181,6 +181,94 @@
       },
     };
   })();
+  // The computer's progress window: the same window, driven by what the computer reports while it works (each song
+  // as it's downloaded, copied, packed or analysed, and what step it's on). It opens once the work itself starts (so
+  // never over a file dialog) and only when the work takes more than a moment. Jobs that can be stopped get a Stop.
+  const deskJob = (() => {
+    let cur = null;
+    let timer = null;
+    const dlg = () => $('progDlg');
+    const WORDS = { working: 'working on it', downloaded: 'downloaded', copied: 'copied', moved: 'moved in', converted: 'converted',
+      tagged: 'song info written in', kept: 'ready', analysing: 'being analysed by Lazy Mixtape Maker', added: 'added', failed: "couldn't be done", packed: 'packed' };
+    function show() {
+      timer = null;
+      if (cur && dlg() && !dlg().open) dlg().showModal();
+    }
+    function draw() {
+      if (!cur) return;
+      const n = cur.total;
+      const done = Math.min(cur.done.size, n);
+      // songs gone through count for most of it; a final step with its own count (packing) for the rest
+      let pct = n ? Math.floor((done / n) * 100) : 0;
+      if (cur.part != null) pct = Math.floor(cur.part * 100);
+      $('progBar').parentElement.classList.toggle('busy', !n && cur.part == null);
+      $('progBar').style.width = `${pct}%`;
+      $('progPct').textContent = n || cur.part != null ? `${pct}%` : '';
+      $('progStep').textContent = cur.stage || (n ? `${done} of ${n} song${n === 1 ? '' : 's'} done` : 'Working…');
+      if (cur.part == null && n && cur.stage) $('progStep').textContent = `${cur.stage} (${done} of ${n} songs done)`;
+    }
+    return {
+      // total: how many songs the job goes through (0: no count); stoppable: show Stop (H.stopBuild)
+      arm(title, { total = 0, stoppable = false, now = false } = {}) {
+        if (!isDesktop) return;
+        clearTimeout(timer);
+        timer = null;
+        cur = { total, done: new Set(), stage: '', part: null };
+        $('progTitle').textContent = title;
+        $('progDetail').textContent = '';
+        $('progStepBar').style.width = '0%';
+        $('progStepBar').parentElement.classList.add('busy');
+        $('progHide').classList.add('hidden');
+        const stop = $('progStop');
+        stop.classList.toggle('hidden', !stoppable);
+        stop.disabled = false;
+        stop.textContent = 'Stop';
+        stop.onclick = () => {
+          stop.disabled = true;
+          stop.textContent = 'Stopping…';
+          guard(() => H.stopBuild());
+        };
+        draw();
+        if (now) timer = setTimeout(show, 350);
+      },
+      event(ev) {
+        if (!cur) return;
+        if (!timer && !(dlg() && dlg().open)) timer = setTimeout(show, 350);
+        const bar = $('progStepBar');
+        if (ev.type === 'stage') {
+          cur.stage = String(ev.text || '').slice(0, 200);
+          bar.parentElement.classList.add('busy');
+          $('progDetail').textContent = '';
+        } else if (ev.type === 'progress') {
+          bar.parentElement.classList.remove('busy');
+          bar.style.width = `${Math.max(0, Math.min(100, Math.round(ev.pct || 0)))}%`;
+        } else if (ev.type === 'job') {
+          // a step with its own count (packing, unpacking): the bars follow it
+          cur.stage = String(ev.step || '').slice(0, 200);
+          cur.part = ev.total ? Math.max(0, Math.min(1, ev.done / ev.total)) : null;
+          bar.parentElement.classList.toggle('busy', cur.part === null);
+          bar.style.width = `${Math.round((cur.part || 0) * 100)}%`;
+          $('progDetail').textContent = '';
+        } else if (ev.type === 'track') {
+          if (ev.total && !cur.total) cur.total = ev.total;
+          const label = ev.label || (state.tracks[ev.index] && N.displayName(state.tracks[ev.index])) || '';
+          if (ev.state === 'working' || ev.state === 'analysing') {
+            bar.parentElement.classList.add('busy');
+            bar.style.width = '0%';
+          } else if (Number.isInteger(ev.index)) cur.done.add(ev.index);
+          if (label) $('progDetail').textContent = `${label}: ${WORDS[ev.state] || ev.state}`;
+          cur.stage = '';
+        }
+        draw();
+      },
+      end() {
+        cur = null;
+        clearTimeout(timer);
+        timer = null;
+        if (dlg() && dlg().open) dlg().close();
+      },
+    };
+  })();
   // Escape (or the phone's back gesture) can't close it while a job runs.
   if ($('progDlg')) $('progDlg').addEventListener('cancel', (e) => e.preventDefault());
 
@@ -517,7 +605,13 @@
     setBuilding(true);
     log(`Saving to "${state.project.name}": ${changes.text}…`);
     try {
-      const res = await H.saveProject({ file: state.project.file, hash: state.project.hash, items: state.tracks, covers: state.covers, shaders: usedShaders() });
+      deskJob.arm(`Saving into "${state.project.name}"`, { total: state.tracks.filter((t) => t.source !== 'lmm').length, stoppable: true, now: true });
+      let res;
+      try {
+        res = await H.saveProject({ file: state.project.file, hash: state.project.hash, items: state.tracks, covers: state.covers, shaders: usedShaders() });
+      } finally {
+        deskJob.end();
+      }
       if (!res.backup) {
         log('Nothing has changed yet.');
         return;
@@ -621,7 +715,12 @@
       const prog = popup.start('Reading the link', ['Reading the list', 'Finding the songs on YouTube Music'], { done: 'Songs from the link added' });
       let r;
       try {
-        r = await H.resolve(url, (m, k) => log(m, k), ...(isDesktop ? [] : [prog]));
+        deskJob.arm('Getting the songs from the link', { now: true });
+        try {
+          r = await H.resolve(url, (m, k) => log(m, k), ...(isDesktop ? [] : [prog]));
+        } finally {
+          deskJob.end();
+        }
       } finally {
         popup.close();
       }
@@ -1970,7 +2069,13 @@
   }
 
   $('btnApplyInfo').addEventListener('click', (e) => guard(async () => {
-    const r = await H.applyInfoToMix(session(), state.lastBuild && state.lastBuild.dir);
+    deskJob.arm('Putting the song info into the mix');
+    let r;
+    try {
+      r = await H.applyInfoToMix(session(), state.lastBuild && state.lastBuild.dir);
+    } finally {
+      deskJob.end();
+    }
     if (!r) return;
     const name = r.file.split(/[\\/]/).pop();
     if (!r.changes) log(`"${name}" already has this song info and these visuals.`, 'good');
@@ -2351,7 +2456,12 @@
     setBuilding(true);
     let r;
     try {
-      r = await H.savePack(session());
+      deskJob.arm('Saving the song pack', { stoppable: true });
+      try {
+        r = await H.savePack(session());
+      } finally {
+        deskJob.end();
+      }
     } finally {
       setBuilding(false);
     }
@@ -2400,7 +2510,14 @@
   $('btnOpen').addEventListener('click', (e) => guard(async () => {
     // One button opens all three: a session, a song pack from the phone, or a project made in Lazy Mixtape Maker.
     let r;
-    if (isDesktop) r = await H.openSession();
+    if (isDesktop) {
+      deskJob.arm('Opening the file');
+      try {
+        r = await H.openSession();
+      } finally {
+        deskJob.end();
+      }
+    }
     else {
       const prog = popup.start('Opening a file', ['Reading the file', 'Copying the songs into the app, so they keep playing after you switch apps'], { hideable: true, done: 'File opened' });
       try {
@@ -2416,7 +2533,13 @@
   $('btnMatch').addEventListener('click', (e) => guard(async () => {
     if (!(state.settings.musicDirs || []).length) throw new Error('Add your music folders in Settings first');
     log('Looking for the phone\'s songs in your music folders…');
-    const res = await H.matchDevice(state.tracks);
+    deskJob.arm('Looking for the phone songs in your music folders', { now: true });
+    let res;
+    try {
+      res = await H.matchDevice(state.tracks);
+    } finally {
+      deskJob.end();
+    }
     let found = 0;
     state.tracks = state.tracks.map((t) => {
       const f = res.found[t.id];
@@ -2440,6 +2563,7 @@
 
   if (isDesktop) {
     H.onBuildEvent((ev) => {
+      deskJob.event(ev);
       if (ev.type === 'stage') {
         log(ev.text);
         return;
@@ -2474,7 +2598,13 @@
     setBuilding(true);
     log(`Building "${state.name || 'Untitled mixtape'}"…`);
     try {
-      const res = await H.build(session());
+      deskJob.arm(`Building "${state.name || 'Untitled mixtape'}"`, { total: state.tracks.length, stoppable: true, now: true });
+      let res;
+      try {
+        res = await H.build(session());
+      } finally {
+        deskJob.end();
+      }
       state.lastBuild = res;
       // Songs unpacked from a pack now live in the mixtape folder: the list follows them there.
       for (const m of res.moved || []) {
@@ -3007,7 +3137,14 @@
       }
     }
     log(`Opening "${name}"…`);
-    await afterOpen(await H.openSessionFile(file), true);
+    deskJob.arm(`Opening "${name}"`, { now: true });
+    let opened;
+    try {
+      opened = await H.openSessionFile(file);
+    } finally {
+      deskJob.end();
+    }
+    await afterOpen(opened, true);
   }
   if (isDesktop && H.onOpenFile) {
     const queue = (f) => {

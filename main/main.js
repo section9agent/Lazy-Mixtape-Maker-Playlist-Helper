@@ -364,6 +364,7 @@ app.whenReady().then(() => {
         getText: (u) => web.getText(u),
         search,
         onProgress: (done, total) => {
+          send('build:event', { type: 'job', step: 'Finding the Spotify songs on YouTube Music', done, total });
           if (done === total || done - shown >= 10) {
             shown = done;
             stage(`Finding the Spotify songs on YouTube Music: ${done} of ${total}`);
@@ -507,6 +508,7 @@ app.whenReady().then(() => {
     const s = loadSettings();
     const stage = (text) => send('build:event', { type: 'stage', text });
     let last = -1;
+      let jobPct = -1;
     building = new AbortController();   // the Stop button stops this too (downloading can take a while)
     try {
       const res = await songPack.save(r.filePath, session, {
@@ -519,6 +521,11 @@ app.whenReady().then(() => {
         onEvent: (ev) => send('build:event', ev),
         onProgress: (done, total) => {
           const pct = Math.floor((done / Math.max(total, 1)) * 100);
+          // (for the progress window: every percent; the log gets every quarter)
+          if (pct !== jobPct) {
+            jobPct = pct;
+            send('build:event', { type: 'job', step: 'Packing the song files', done: pct, total: 100 });
+          }
           if (pct >= last + 25) {
             last = pct;
             stage(`Packing the song files… ${pct}%`);
@@ -573,7 +580,10 @@ app.whenReady().then(() => {
         if (proj && path.isAbsolute(proj) && fs.existsSync(proj)) return path.join(path.dirname(proj), 'clips');
         return outDir ? path.join(outDir, Names.safeName(sess.name, 80), 'clips') : null;
       },
-      onEvent: (ev) => stage(`Unpacking ${ev.done + 1} of ${ev.total}: ${ev.title}`),
+      onEvent: (ev) => {
+        stage(`Unpacking ${ev.done + 1} of ${ev.total}: ${ev.title}`);
+        if (ev.total) send('build:event', { type: 'job', step: `Unpacking the songs: ${ev.title}`, done: ev.done, total: ev.total });
+      },
     });
     const n = res.unpacked + res.reused;
     if (n) stage(`The pack's ${n} song${n === 1 ? ' is' : 's are'} in ${res.dir}${res.reused && !res.unpacked ? ' (already unpacked earlier)' : ''}. That's the mixtape's own folder: Build or Save moves ${n === 1 ? 'it' : 'them'} into place there, so there's only ever one copy. The pack itself is yours to keep or delete.`);
