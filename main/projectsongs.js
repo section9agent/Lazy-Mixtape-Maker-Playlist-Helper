@@ -97,15 +97,9 @@ function folderIndex(base) {
   return idx;
 }
 
+// (by the file's size and age too, so a file replaced since isn't taken for the old one)
 function idOf(idx, f) {
-  if (!idx.ids.has(f)) {
-    try {
-      idx.ids.set(f, fileId(f));
-    } catch (e) {
-      idx.ids.set(f, '');
-    }
-  }
-  return idx.ids.get(f);
+  return idAt(f);
 }
 
 // Where a saved path points, whichever way its slashes go. A full path from another kind of computer (C:/... on
@@ -117,19 +111,45 @@ function fromSaved(base, p) {
   return path.resolve(base, s.split('/').join(path.sep));
 }
 
-// Returns { file, tried, song }: file is '' when nothing was found; tried lists the places looked at.
+// A file's fingerprint, remembered while the file stays the same size and age.
+const seen = new Map();
+function idAt(f) {
+  try {
+    const st = fs.statSync(f);
+    const hit = seen.get(f);
+    if (hit && hit.mtime === st.mtimeMs && hit.size === st.size) return hit.id;
+    const id = fileId(f);
+    seen.set(f, { mtime: st.mtimeMs, size: st.size, id });
+    return id;
+  } catch (e) {
+    return '';
+  }
+}
+
+// Returns { file, tried, song, other }: file is '' when nothing was found; tried lists the places looked at; other
+// lists files that were where the song should be but are a different song.
+//
+// Like Lazy Mixtape Maker (session.py relink), a file at the saved place only counts when its fingerprint is the
+// song's: a file there can be another song by now (songs renamed or renumbered, a folder copied over another).
+// Before 0.8.2 the helper took whatever file had the saved name, so a renumbered folder gave each song the file
+// (and the cover, and the sound) of its neighbour.
 function find(projectFile, songId) {
   const base = path.dirname(projectFile);
   const doc = readDoc(projectFile);
   const song = (doc.songs || []).find((s) => String(s.id) === String(songId)) || null;
   const tried = [];
-  if (!song) return { file: '', tried, song: null };
+  const other = [];
+  if (!song) return { file: '', tried, song: null, other };
+  // (a song id that isn't a fingerprint can't be checked, so the saved place is taken as it is)
+  const checkable = /^[0-9a-f]{20}$/.test(String(songId));
   const name = String(song.filename || '').split(/[\\/]/).pop();
   const direct = [song.path, fromSaved(base, song.relpath), name && path.join(base, 'songs', name), name && path.join(base, name)];
   for (const f of direct) {
     if (!f || tried.includes(f)) continue;
     tried.push(f);
-    if (isFile(f)) return { file: f, tried, song };
+    if (!isFile(f)) continue;
+    if (!checkable || idAt(f) === String(songId)) return { file: f, tried, song, other };
+    other.push(f);
   }
   // the same file under another name or in another folder: by its fingerprint, like Lazy Mixtape Maker
   const idx = folderIndex(base);
@@ -138,11 +158,12 @@ function find(projectFile, songId) {
   if (!size) pools.push([...idx.bySize.values()].flat());
   for (const pool of pools) {
     const sorted = [...pool].sort((a, b) => (path.basename(b) === name) - (path.basename(a) === name));
-    for (const f of sorted) if (idOf(idx, f) === String(songId)) return { file: f, tried, song };
+    // (the list of files is kept for a minute, so one deleted since is passed over)
+    for (const f of sorted) if (idOf(idx, f) === String(songId) && isFile(f)) return { file: f, tried, song, other };
   }
   indexes.delete(base);   // nothing: look again next time, in case files were added
   tried.push(`${path.join(base, 'songs')} (every song file in and below the project's folder, by its fingerprint)`);
-  return { file: '', tried, song };
+  return { file: '', tried, song, other };
 }
 
 module.exports = { find, fileId, fromSaved };

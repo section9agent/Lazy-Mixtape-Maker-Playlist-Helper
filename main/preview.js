@@ -86,7 +86,8 @@ async function get(track, { ytdlp, ffmpeg, projectFile, signal } = {}) {
     }
     if (!r.song) throw new Error(`This song isn't in the project ${path.basename(projectFile)} any more (it may have been changed in Lazy Mixtape Maker since). Open the project again`);
     if (!r.file) {
-      const e = new Error(`The song's file wasn't found. The helper looked for ${r.tried.filter((x) => !x.includes('(every song file')).slice(0, 3).join(' and ')}, and searched the project's folder for the same file under any name. Put the song file in the project's songs folder (${path.join(path.dirname(projectFile), 'songs')}), or open the project in Lazy Mixtape Maker and let it find the song`);
+      const odd = (r.other || []).length ? ` ${path.basename(r.other[0])} is there, but it's a different song file now (not the one Lazy Mixtape Maker analysed), so it wasn't used.` : '';
+      const e = new Error(`The song's file wasn't found.${odd} The helper looked for ${r.tried.filter((x) => !x.includes('(every song file')).slice(0, 3).join(' and ')}, and searched the project's folder for the same file under any name. Put the song file in the project's songs folder (${path.join(path.dirname(projectFile), 'songs')}), or open the project in Lazy Mixtape Maker and let it find the song`);
       e.code = 'ENOENT';
       e.plain = false;
       throw e;

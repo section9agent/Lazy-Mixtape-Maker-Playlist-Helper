@@ -56,3 +56,28 @@ test('a song whose file is really gone: the message says where it looked', async
   await assert.rejects(preview.get({ source: 'lmm', songId: ids[0], uid: 'u0', title: 'Warm Nights' }, { projectFile: file }),
     (e) => e.message.includes(path.join(dir, 'songs', 'Xori - Warm Nights.mp3')) && /searched the project's folder/.test(e.message));
 });
+
+test("a file at the saved name that's another song now isn't used: each song gets its own file", async () => {
+  // three songs saved as numbered names, then the files shifted by one (a renumbered folder): every saved name now
+  // holds the song before it, which gave each song its neighbour's cover and sound before 0.8.2
+  const { dir, file, ids } = setup([
+    { actual: 'songs/01 - Xori - One.mp3', filename: '01 - Xori - One.mp3', relpath: 'songs/01 - Xori - One.mp3', title: 'One' },
+    { actual: 'songs/02 - Xori - Two.mp3', filename: '02 - Xori - Two.mp3', relpath: 'songs/02 - Xori - Two.mp3', title: 'Two' },
+    { actual: 'songs/03 - Xori - Three.mp3', filename: '03 - Xori - Three.mp3', relpath: 'songs/03 - Xori - Three.mp3', title: 'Three' },
+  ]);
+  const s = (n) => path.join(dir, 'songs', n);
+  fs.renameSync(s('03 - Xori - Three.mp3'), s('04 - Xori - Three.mp3'));
+  fs.renameSync(s('02 - Xori - Two.mp3'), s('03 - Xori - Three.mp3'));
+  fs.renameSync(s('01 - Xori - One.mp3'), s('02 - Xori - Two.mp3'));
+  assert.strictEqual(PS.find(file, ids[0]).file, s('02 - Xori - Two.mp3'));
+  assert.strictEqual(PS.find(file, ids[1]).file, s('03 - Xori - Three.mp3'));
+  assert.strictEqual(PS.find(file, ids[2]).file, s('04 - Xori - Three.mp3'));
+  // and a saved name holding a different song, with the song itself nowhere: not found, and the message says why
+  fs.rmSync(s('02 - Xori - Two.mp3'));
+  fs.writeFileSync(s('01 - Xori - One.mp3'), crypto.randomBytes(300000));
+  const r = PS.find(file, ids[0]);
+  assert.strictEqual(r.file, '');
+  assert.deepStrictEqual(r.other, [s('01 - Xori - One.mp3')]);
+  await assert.rejects(preview.get({ source: 'lmm', songId: ids[0], uid: 'u0', title: 'One' }, { projectFile: file }),
+    (e) => /01 - Xori - One\.mp3 is there, but it's a different song file now/.test(e.message));
+});

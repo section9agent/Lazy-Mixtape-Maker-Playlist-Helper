@@ -1,3 +1,18 @@
+## Lazy Mixtape Maker Playlist Helper 0.8.2
+
+**Each song in a Lazy Mixtape Maker project gets its own file again (computer)**
+
+- **Fixed:** opening a `.lmm` on the computer could show each song with the cover of the song next to it in the
+  song info box, and play that song's sound in the preview. The helper looked for a song's file by the name the
+  project saved and took whatever file had that name. When the files in the project's folder had been renamed or
+  renumbered since the project was saved, that name could belong to a different song by then. Now it checks
+  that the file is the same song, the way Lazy Mixtape Maker does (by the song's fingerprint), and otherwise finds
+  the song under whatever name it has now. A file with the right name but a different song in it is passed over,
+  and the "not found" message says so.
+- This also fixes which file goes into a song pack saved on the computer from such a project.
+- Nothing the helper saved into a project was affected: it never writes a song file's own cover into the
+  `.lmm`, and it never changes a project's song files.
+
 ## Lazy Mixtape Maker Playlist Helper 0.8.1
 
 **The new Lazy Mixtape Maker logo**
