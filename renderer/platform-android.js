@@ -223,7 +223,7 @@
     const copy = mine && keptIndex()[Pack.key(t)];
     if (copy && copy.path && copy.uri && Cap && Cap.convertFileSrc) return { url: Cap.convertFileSrc(copy.uri), video: N.isVideo(t.filename || '') };
     const f = mine && picked.get(Pack.key(t));
-    if (f) return { url: URL.createObjectURL(f), video: N.isVideo(t.filename || f.name || '') };
+    if (f) return { url: fileUrl(f), video: N.isVideo(t.filename || f.name || '') };
     if (mine && !keptIndex()[Pack.key(t)]) await relinkFromPacks([t]).catch(() => 0);
     const kept = mine && await keptPlayable(Pack.key(t)).catch((e) => { throw new Error(`"${Pr.songName(t)}" (${Pr.where(t, 'phone')}): ${e.message}`); });
     if (kept) return { url: kept, video: N.isVideo(t.filename || '') };
@@ -241,10 +241,66 @@
     throw new Error('This song is on the computer, so the phone can\'t play it.');
   }
 
-  // A file picker that resolves with the files the person chose.
-  // The phone's file picker. Backing out of it picks nothing ([]): the WebView says so with a "cancel" event; an
+  // The phone's file picker: Android's own, so the files picked still reach the app if Android closes it while the
+  // picker is open (the WebView's picker loses them: the app came back at the start with nothing picked).
+  // purpose and ctx come back with the files in that case, so the app can finish what the pick was for.
+  async function pick(accept, multiple, purpose, ctx) {
+    if (hasNative('pickFile')) {
+      let r = null;
+      try {
+        r = await BW.pickFile({ multiple: !!multiple, types: mimeTypes(accept), purpose: purpose || '', ctx: ctx || {} });
+      } catch (e) {
+        if (!notThere(e)) throw Pr.fileError('the file', 'pick', e, 'phone');
+        r = undefined;
+      }
+      if (r !== undefined) return pickedFiles(r);
+    }
+    return pickInput(accept, multiple);
+  }
+  function pickedFiles(r) {
+    if (!r || r.cancelled) return [];
+    const list = Array.isArray(r.files) && r.files.length ? r.files : [r];
+    return list.filter((x) => x && x.uri && Number(x.size) >= 0).map((x) => uriFile(x));
+  }
+  // what the picker shows: the accept list's MIME types (a file name ending alone can't be asked for)
+  function mimeTypes(accept) {
+    const out = new Set();
+    for (const a of String(accept || '').split(',').map((x) => x.trim()).filter(Boolean)) {
+      if (a === '*/*') return ['*/*'];
+      if (a.includes('/')) out.add(a);
+      else if (a === '.zip') out.add('application/zip');
+      else if (a === '.json') out.add('application/json');
+      else if (/^\.(png|jpe?g|gif|webp|bmp)$/.test(a)) out.add('image/*');
+      else if (/^\.(mp4|m4v|mov|mkv|webm|avi|ogv)$/.test(a)) out.add('video/*');
+      else out.add('application/octet-stream');
+    }
+    return out.size ? [...out] : ['*/*'];
+  }
+  // A picked file to play: a file Android's picker gave is played straight from the phone.
+  const fileUrl = (f) => (f && f.uri && typeof f.bytes === 'function' && Cap && Cap.convertFileSrc ? Cap.convertFileSrc(f.uri) : URL.createObjectURL(f));
+  // A small picked file read in full, as an ordinary file (pictures and clips picked in the app's own boxes).
+  async function pickOne(accept, purpose, ctx) {
+    const [f] = await pick(accept, false, purpose, ctx);
+    return f && f.size <= 64 * 1024 * 1024 ? asFile(f) : f;   // (a big one stays unread, to be turned away by its size)
+  }
+  async function asFile(f) {
+    if (!f || !f.uri || typeof f.bytes !== 'function') return f;
+    return new File([await f.bytes()], f.name || 'file', { type: f.type || '' });
+  }
+  // Files picked just before Android closed the app, handed over when it starts again: { purpose, ctx, files }.
+  function onRestoredPick(cb) {
+    if (!(P.App && typeof P.App.addListener === 'function')) return;
+    P.App.addListener('appRestoredResult', (ev) => {
+      if (!ev || ev.pluginId !== 'BackgroundWork' || ev.methodName !== 'pickFile' || !ev.success || !ev.data) return;
+      const files = pickedFiles(ev.data);
+      if (files.length) cb({ purpose: ev.data.purpose || '', ctx: ev.data.ctx || {}, files });
+    });
+  }
+
+  // The WebView's own file picker (when Android's isn't there).
+  // Backing out of it picks nothing ([]): the WebView says so with a "cancel" event; an
   // older one that doesn't is caught when the app comes back without a pick.
-  function pick(accept, multiple) {
+  function pickInput(accept, multiple) {
     return new Promise((resolve) => {
       const inp = document.createElement('input');
       inp.type = 'file';
@@ -282,9 +338,9 @@
   function audioDuration(file) {
     return new Promise((resolve) => {
       const a = new Audio();
-      const url = URL.createObjectURL(file);
+      const url = fileUrl(file);
       const done = (v) => {
-        URL.revokeObjectURL(url);
+        if (url.startsWith('blob:')) URL.revokeObjectURL(url);
         resolve(v);
       };
       a.preload = 'metadata';
@@ -296,8 +352,8 @@
   }
 
   // Songs picked from the phone, read one by one so the progress can show which one.
-  async function pickFiles(progress) {
-    const files = await pick('audio/*,video/*', true);
+  async function pickFiles(progress, given) {
+    const files = given || await pick('audio/*,video/*', true, 'songs');
     if (!files.length) return [];
     const prog = progress || NO_PROGRESS;
     prog.step(0);
@@ -346,7 +402,8 @@
   }
 
   // Reads a Blob as base64 (what Capacitor's Filesystem takes on a phone), without loading anything else.
-  function base64Of(blob) {
+  async function base64Of(blob) {
+    if (blob && typeof blob.bytes === 'function' && !(blob instanceof Blob)) blob = new Blob([await blob.bytes()]);   // (a file from Android's picker)
     return new Promise((resolve, reject) => {
       const r = new FileReader();
       r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
@@ -624,7 +681,12 @@
       const path = keptName(key, name);
       try {
         if (!(keptIndex()[key] && keptIndex()[key].pack)) {
-          const uri = await writeBig('DATA', path, file);
+          let uri = '';
+          if (file && file.uri && typeof file.bytes === 'function' && hasNative('copyParts')) {
+            // a file Android's picker gave: copied by the app's own code, straight from the phone
+            const r = await nativeJob('copyParts', { uri: file.uri, items: [{ offset: 0, length: file.size, directory: 'DATA', path }], note: 'Copying songs into the app' });
+            uri = (r && r.uris && r.uris[0]) || '';
+          } else uri = await writeBig('DATA', path, file);
           const idx = keptIndex();
           if (idx[key] && idx[key].pack) await delCopy(path);   // saved into a pack meanwhile: no copy needed
           else {
@@ -1291,19 +1353,9 @@
   }
 
   // Opens anything the phone was given: a song pack, a session, or a Lazy Mixtape Maker project.
-  async function openAnything(progress) {
+  async function openAnything(progress, given) {
     // Android's own picker gives the app a file it can read directly (fast, and on its own when the screen is off).
-    let f = null;
-    if (hasNative('pickFile')) {
-      try {
-        const r = await BW.pickFile({});
-        if (!r || r.cancelled) return null;
-        if (r.uri && Number(r.size) >= 0) f = uriFile(r);
-      } catch (e) {
-        if (!notThere(e)) throw Pr.fileError('the file', 'open', e, 'phone');
-      }
-    }
-    if (!f) [f] = await pick('*/*', false);
+    const [f] = given || await pick('*/*', false, 'open');
     if (!f) return null;
     try {
       return await openPicked(f, progress || NO_PROGRESS);
@@ -1508,7 +1560,10 @@
     for (const [key, b64] of Object.entries(map || {})) {
       if (!/^[0-9a-f]{16}$/.test(key)) continue;
       try {
-        await P.Filesystem.writeFile({ path: `${AUTO_COVERS}/${key}.jpg`, data: String(b64), directory: 'DATA', recursive: true });
+        // (written under another name first, so a cut-short write never passes for a whole picture)
+        await P.Filesystem.writeFile({ path: `${AUTO_COVERS}/${key}.part`, data: String(b64), directory: 'DATA', recursive: true });
+        await P.Filesystem.deleteFile({ path: `${AUTO_COVERS}/${key}.jpg`, directory: 'DATA' }).catch(() => {});
+        await P.Filesystem.rename({ from: `${AUTO_COVERS}/${key}.part`, to: `${AUTO_COVERS}/${key}.jpg`, directory: 'DATA', toDirectory: 'DATA' });
         done.push(key);
       } catch (e) {
         // left out: the next auto save tries it again
@@ -1532,6 +1587,15 @@
       }));
     }
     return out;
+  }
+  async function listAutosaveCovers() {
+    if (!P.Filesystem) return [];
+    try {
+      const files = (await P.Filesystem.readdir({ path: AUTO_COVERS, directory: 'DATA' })).files || [];
+      return files.map((f) => /^([0-9a-f]{16})\.jpg$/.exec(typeof f === 'string' ? f : f.name || '')).filter(Boolean).map((m) => m[1]);
+    } catch (e) {
+      return [];
+    }
   }
   // cover files no song uses any more
   async function tidyAutosaveCovers(keep) {
@@ -1629,8 +1693,8 @@
     }
   }
   // Picks files and reads the visuals in them, as Lazy Mixtape Maker would: { shaders, problems, missing }
-  async function shadersRead(progress) {
-    const files = await pick('.zip,.json,.milk,.glsl,.frag,.fs,.txt,application/zip,application/json,text/plain,*/*', true);
+  async function shadersRead(progress, given) {
+    const files = given || await pick('.zip,.json,.milk,.glsl,.frag,.fs,.txt,application/zip,application/json,text/plain,*/*', true, 'shaders');
     if (!files.length) return null;
     const prog = progress || NO_PROGRESS;
     prog.step(0);
@@ -1714,22 +1778,22 @@
   }
 
   // A video clip of your own for a song. Kept on the phone like a song, and packed with the songs.
-  async function pickClip() {
+  async function pickClip(given, ctx) {
     const exts = V.CLIP_EXTS;
-    const [f] = await pick(exts.join(',') + ',video/*', false);
+    const [f] = given || await pick(exts.join(',') + ',video/*', false, 'clip', ctx);
     if (!f) return null;
     const ext = (/\.[^.]+$/.exec(f.name || '') || [''])[0].toLowerCase();
     if (!exts.includes(ext)) throw new Error(`Lazy Mixtape Maker uses clips in these kinds of video file: ${exts.join(', ')}`);
     const clip = { filename: f.name, size: f.size };
     remember(Pack.clipKey({ clip }), f, f.name);
-    return { ...clip, url: URL.createObjectURL(f) };
+    return { ...clip, url: fileUrl(f) };
   }
 
   async function clipUrl(clip) {
     if (!clip) return '';
     const k = Pack.clipKey({ clip });
     const f = picked.get(k);
-    if (f) return URL.createObjectURL(f);
+    if (f) return fileUrl(f);
     if (!keptIndex()[k]) await relinkFromPacks([{ source: 'clip', visual: '@clip', clip }]).catch(() => 0);
     return (await keptPlayable(k, 'clip')) || '';
   }
@@ -1770,6 +1834,9 @@
       return { shaders: [...lib.shaders, ...fresh], media, found: lib.shaders.length + fresh.length > 0, from: 'phone' };
     },
     shadersRead,
+    pickOne,
+    asFile,
+    onRestoredPick,
     shadersAdd,
     shadersList,
     shadersForget,
@@ -1777,6 +1844,7 @@
     thumbPut,
     autosave,
     autosaveCovers,
+    listAutosaveCovers,
     keepUi,
     readUi,
     autoloadCovers,

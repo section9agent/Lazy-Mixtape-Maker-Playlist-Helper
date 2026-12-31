@@ -1,3 +1,25 @@
+## Lazy Mixtape Maker Playlist Helper 0.8.6
+
+**Song previews**
+
+- A song playing in the song info box stops when you press Cancel or Save. Picking visuals while the song was still
+  loading used to start one extra copy of the song per pick, and those carried on after the box closed. Now only one
+  copy plays, and closing the box stops it even while it's loading (both apps).
+- Previews have play/pause, a seek bar and the time in a bar of their own, always showing and always under the
+  video, never over it: the preview under the song list (a video's own controls used to cover it and hide after a
+  few seconds) and the song info box while its song plays. Pausing there holds the visual too.
+
+**The phone's file pickers survive Android closing the app**
+
+- If Android closed the app while a file picker was open, what you picked was lost and the app started over. The
+  phone now uses Android's own picker everywhere, which hands the files to the app when it starts again, and the app
+  finishes the job: importing visuals (ZIP, JSON, .milk and the rest), adding songs, opening a session, pack or
+  project, a cover picture, a video clip, and a picture or clip for a multi-pass shader channel. The song info box or
+  Shaders tab comes back first, as in 0.8.5, and then the file is used.
+- 0.8.5's first auto save after updating wrote every cover as a file of its own, and if that happened as you switched
+  to the file picker it was a lot of work at the moment Android picks apps to close. That's now done while the app is
+  in use, and a save made just as you switch away keeps everything in one file instead.
+
 ## Lazy Mixtape Maker Playlist Helper 0.8.5
 
 **The phone app comes back where you left it**

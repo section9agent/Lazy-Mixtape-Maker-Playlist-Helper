@@ -344,12 +344,25 @@ public class BackgroundWorkPlugin extends Plugin {
         });
     }
 
-    // Android's own file picker for one file. Answers { uri, name, size, type }, or { cancelled: true }.
+    // Android's own file picker. Answers { uri, name, size, type } for the first file and { files: [...] } for all
+    // of them, or { cancelled: true }. Options: multiple (several files), types (MIME types, like "audio/*").
+    // Picked this way, the files reach the app even if Android closes it while the picker is open: Capacitor hands
+    // the answer to the app when it starts again (the "appRestoredResult" event), with the options it was asked with.
     @PluginMethod
     public void pickFile(PluginCall call) {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
+        if (call.getBoolean("multiple", false)) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            JSArray types = call.getArray("types");
+            if (types != null && types.length() > 0) {
+                List<String> list = types.toList();
+                if (!list.contains("*/*")) i.putExtra(Intent.EXTRA_MIME_TYPES, list.toArray(new String[0]));
+            }
+        } catch (Exception e) {
+            // any file, then
+        }
         startActivityForResult(call, i, "pickedFile");
     }
 
@@ -358,12 +371,37 @@ public class BackgroundWorkPlugin extends Plugin {
         if (call == null) return;
         JSObject r = new JSObject();
         Intent data = result.getData();
-        if (result.getResultCode() != Activity.RESULT_OK || data == null || data.getData() == null) {
+        List<Uri> uris = new ArrayList<>();
+        if (result.getResultCode() == Activity.RESULT_OK && data != null) {
+            if (data.getClipData() != null) {
+                for (int k = 0; k < data.getClipData().getItemCount(); k++) {
+                    Uri u = data.getClipData().getItemAt(k).getUri();
+                    if (u != null) uris.add(u);
+                }
+            } else if (data.getData() != null) uris.add(data.getData());
+        }
+        if (uris.isEmpty()) {
             r.put("cancelled", true);
             call.resolve(r);
             return;
         }
-        Uri uri = data.getData();
+        JSArray files = new JSArray();
+        for (Uri u : uris) files.put(describePicked(u));
+        JSObject first = describePicked(uris.get(0));
+        r.put("uri", first.getString("uri"));
+        r.put("name", first.getString("name"));
+        r.put("size", first.optLong("size", -1));
+        r.put("type", first.getString("type"));
+        r.put("files", files);
+        // what the pick was for, so the app can finish it if Android closed it meanwhile
+        r.put("purpose", call.getString("purpose", ""));
+        JSObject ctx = call.getObject("ctx");
+        if (ctx != null) r.put("ctx", ctx);
+        call.resolve(r);
+    }
+
+    private JSObject describePicked(Uri uri) {
+        JSObject r = new JSObject();
         try {
             getContext().getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } catch (Exception e) {
@@ -393,6 +431,6 @@ public class BackgroundWorkPlugin extends Plugin {
         r.put("size", size);
         String type = getContext().getContentResolver().getType(uri);
         r.put("type", type == null ? "" : type);
-        call.resolve(r);
+        return r;
     }
 }

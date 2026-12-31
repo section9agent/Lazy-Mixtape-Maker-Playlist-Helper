@@ -325,6 +325,17 @@
       }
       if (same === auto.last) return;
       let ok = false;
+      if (newCovers && Object.keys(newCovers).length > 12 && document.visibilityState === 'hidden') {
+        // put away with many covers not yet written as files (a pack just opened, or the first save after an
+        // update): the whole list in one file this once, as before, rather than hundreds of small writes while
+        // Android may be closing the app
+        newCovers = null;
+        try {
+          text = S.serialize(session());
+        } catch (e) {
+          return;
+        }
+      }
       if (newCovers && Object.keys(newCovers).length) {
         // the pictures first, so the list never names one that isn't there
         const done = await H.autosaveCovers(newCovers).catch(() => []);
@@ -385,6 +396,11 @@
         delete doc.coverFiles;
         txt = JSON.stringify(doc);
         if (H.tidyAutosaveCovers) H.tidyAutosaveCovers(auto.covers).catch(() => {});   // (the live set: covers added meanwhile stay)
+      } else if (splitCovers() && H.listAutosaveCovers) {
+        // the whole list in one file (from before 0.8.6, or saved that way when put away): the covers already
+        // written as files needn't be written again, and the rest are written now, while the app is in use
+        for (const k of await H.listAutosaveCovers().catch(() => [])) auto.covers.add(k);
+        auto.migrate = true;
       }
       await setSession(S.parse(txt), true);
       if (state.tracks.length || state.name) {
@@ -778,14 +794,17 @@
   });
 
   // ---------- my files ----------
-  $('btnAddFiles').addEventListener('click', (e) => guard(async () => {
-    if (isDesktop) return addTracks(await H.pickFiles());
+  async function addPhoneSongs(given) {
     const prog = popup.start('Adding songs from this phone', ['Reading the songs', 'Copying them into the app, so they keep playing after you switch apps'], { hideable: true, done: 'Songs added' });
     try {
-      addTracks(await H.pickFiles(prog));
+      addTracks(await H.pickFiles(prog, given));
     } finally {
       popup.close();
     }
+  }
+  $('btnAddFiles').addEventListener('click', (e) => guard(async () => {
+    if (isDesktop) return addTracks(await H.pickFiles());
+    return addPhoneSongs();
   }, e.currentTarget, 'add the songs'));
   $('btnAddFolder').addEventListener('click', (e) => guard(async () => {
     log('Reading the folder…');
@@ -821,6 +840,58 @@
     player.url = '';
     $('player').classList.add('hidden');
     document.querySelectorAll('button.play.on').forEach((b) => b.classList.remove('on'));
+  }
+
+  // Play/pause, a seek bar and the time, always showing and always under the picture (a video's own controls go
+  // over it and hide after a few seconds, so there was nothing to seek with while it played).
+  function mediaBar(m, opts = {}) {
+    const bar = el('div', 'media-bar');
+    const btn = el('button', 'mb-play', '❚❚');
+    btn.type = 'button';
+    btn.title = 'Pause';
+    const now = el('span', 'mb-time', '0:00');
+    const seek = document.createElement('input');
+    seek.type = 'range';
+    seek.className = 'mb-seek';
+    seek.min = '0';
+    seek.max = '0';
+    seek.step = 'any';
+    seek.value = '0';
+    seek.setAttribute('aria-label', 'Seek');
+    const len = el('span', 'mb-time', '0:00');
+    let dragging = false;
+    const fmt = (x) => N.fmtTime(Math.max(0, Math.floor(x || 0)));
+    const draw = () => {
+      const d = Number.isFinite(m.duration) ? m.duration : 0;
+      if (String(d) !== seek.max) seek.max = String(d);
+      if (!dragging) seek.value = String(m.currentTime || 0);
+      now.textContent = fmt(dragging ? Number(seek.value) : m.currentTime);
+      len.textContent = d ? fmt(d) : '–:––';
+      const pct = d ? (Number(seek.value) / d) * 100 : 0;
+      seek.style.setProperty('--done', `${pct}%`);
+      const playing = !m.paused && !m.ended;
+      btn.textContent = playing ? '❚❚' : '▶';
+      btn.title = playing ? 'Pause' : 'Play';
+    };
+    btn.addEventListener('click', () => {
+      if (m.paused || m.ended) {
+        if (opts.onPlay) opts.onPlay();
+        else m.play().catch(() => {});
+      } else m.pause();
+    });
+    seek.addEventListener('input', () => {
+      dragging = true;
+      draw();
+    });
+    seek.addEventListener('change', () => {
+      dragging = false;
+      if (Number.isFinite(m.duration)) m.currentTime = Number(seek.value);
+      draw();
+    });
+    for (const ev of ['timeupdate', 'durationchange', 'loadedmetadata', 'play', 'pause', 'ended', 'seeked']) m.addEventListener(ev, draw);
+    bar.append(btn, now, seek, len);
+    draw();
+    return bar;
   }
 
   function playButton(t) {
@@ -862,7 +933,7 @@
     }
     player.url = m.url;
     const v = document.createElement('video');
-    v.controls = true;
+    v.controls = false;   // (the bar under it instead: always there, never over the picture)
     v.autoplay = true;
     v.playsInline = true;
     v.className = 'player-video audio-only';
@@ -884,7 +955,7 @@
       } else note.textContent = 'This file can\'t be played here, but Lazy Mixtape Maker can still use it.';
     });
     v.src = m.url;
-    box.appendChild(v);
+    box.append(v, mediaBar(v));
   }
 
   $('playerClose').addEventListener('click', stopPreview);
@@ -1108,25 +1179,32 @@
     }
   }
 
+  // (the phone uses Android's own picker, so the picture still arrives if Android closes the app meanwhile)
+  async function useCoverFile(f) {
+    if (!f) return;
+    // read as a data: address (the window's safety rules don't let pictures load from blob: addresses)
+    const url = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result));
+      r.onerror = () => reject(new Error("That picture couldn't be read"));
+      r.readAsDataURL(f);
+    });
+    const c = await toCover(url);
+    info.pending[c.key] = c.b64;
+    info.cover = c.key;
+    showInfoCover();
+    uiSoon(0);
+  }
   $('infoPick').addEventListener('click', () => {
+    if (H.pickOne) {
+      const t = state.tracks[info.index];
+      guard(async () => useCoverFile(await H.pickOne('image/*', 'cover', { track: t && t.id })), null, 'use that picture');
+      return;
+    }
     const inp = document.createElement('input');
     inp.type = 'file';
     inp.accept = 'image/*';
-    inp.addEventListener('change', () => guard(async () => {
-      const f = inp.files && inp.files[0];
-      if (!f) return;
-      // read as a data: address (the window's safety rules don't let pictures load from blob: addresses)
-      const url = await new Promise((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(String(r.result));
-        r.onerror = () => reject(new Error("That picture couldn't be read"));
-        r.readAsDataURL(f);
-      });
-      const c = await toCover(url);
-      info.pending[c.key] = c.b64;
-      info.cover = c.key;
-      showInfoCover();
-    }));
+    inp.addEventListener('change', () => guard(() => useCoverFile(inp.files && inp.files[0])));
     inp.click();
   });
   $('infoNoCover').addEventListener('click', () => { info.cover = ''; showInfoCover(); showCard(state.tracks[info.index]); });
@@ -1640,6 +1718,12 @@
   }
 
   function stopSong() {
+    vis.songTok = (vis.songTok || 0) + 1;   // a song still being fetched is left behind, not played
+    vis.loading = false;
+    $('visBar').textContent = '';
+    $('visBar').classList.add('hidden');
+    if (vis.songEl && vis.songEl !== $('visVideo')) vis.songEl.pause();
+    vis.songEl = null;
     vis.playing = false;
     $('visPlay').classList.remove('on');
     $('visPlay').textContent = '▶ Play the song with it';
@@ -2025,7 +2109,7 @@
     vis.choice = $('visSelect').value;
     if (vis.choice === '@clip' && (!vis.clip || vis.clip.youtube)) {
       const had = vis.clip;
-      const c = await H.pickClip();
+      const c = await H.pickClip(undefined, { track: t && t.id });
       if (c) vis.clip = c;
       else {
         vis.clip = had;
@@ -2137,7 +2221,8 @@
     }
   });
   $('visClip').addEventListener('click', () => guard(async () => {
-    const c = await H.pickClip();
+    const t0 = state.tracks[info.index];
+    const c = await H.pickClip(undefined, { track: t0 && t0.id });
     if (!c) return;
     vis.clip = c;
     vis.choice = '@clip';
@@ -2148,7 +2233,16 @@
   // Plays the song in the box, with the visual moving to it.
   async function startSong() {
     const t = state.tracks[info.index];
-    if (!t) return;
+    if (!t || vis.loading) return;   // (one song at a time: picking visuals while it loads used to start one copy each)
+    const tok = (vis.songTok = (vis.songTok || 0) + 1);
+    vis.loading = true;
+    try {
+      await startSongNow(t, tok);
+    } finally {
+      if (tok === vis.songTok) vis.loading = false;
+    }
+  }
+  async function startSongNow(t, tok) {
     stopPreview();
     const note = $('visNote').textContent.replace(STILL_NOTE, '').trim();
     $('visNote').textContent = 'Getting the song…';
@@ -2157,8 +2251,8 @@
       failed = err.message || String(err);
       return null;
     });
-    if (!vis.open || !vis.kind) {
-      // the box was closed, or there's nothing to move, while the song was fetched
+    if (!vis.open || !vis.kind || tok !== vis.songTok) {
+      // the box was closed, the song stopped, or there's nothing to move, while the song was fetched
       if ($('visNote').textContent === 'Getting the song…') $('visNote').textContent = note;
       return;
     }
@@ -2168,6 +2262,7 @@
     }
     if (!vis.ctx) vis.ctx = new (window.AudioContext || window.webkitAudioContext)();
     if (vis.ctx.state === 'suspended') await vis.ctx.resume();
+    if (tok !== vis.songTok || !vis.open) return;
     let el2;
     if (vis.kind === 'own') {
       el2 = $('visVideo');
@@ -2199,8 +2294,20 @@
       }
     }, { once: true });
     await el2.play().catch(() => {});
+    if (tok !== vis.songTok || !vis.open) {
+      // closed or stopped while it was starting
+      if (el2 !== $('visVideo')) el2.pause();
+      return;
+    }
     vis.playing = true;
     runVisual(true);
+    // its controls under the stage; pausing there holds the visual too
+    el2.addEventListener('pause', () => { if (el2 === vis.songEl && vis.playing && !el2.ended) runVisual(false); });
+    el2.addEventListener('play', () => { if (el2 === vis.songEl && vis.playing) runVisual(true); });
+    const bar = $('visBar');
+    bar.textContent = '';
+    bar.appendChild(mediaBar(el2));
+    bar.classList.remove('hidden');
     $('visPlay').classList.add('on');
     $('visPlay').textContent = '■ Stop the song';
     $('visNote').textContent = vis.kind === 'shader' || vis.kind === 'milk' ? 'Moving to the song.' : note;
@@ -2679,16 +2786,17 @@
         deskJob.end();
       }
     }
-    else {
-      const prog = popup.start('Opening a file', ['Reading the file', 'Copying the songs into the app, so they keep playing after you switch apps'], { hideable: true, done: 'File opened' });
-      try {
-        r = await H.openSession(prog);
-      } finally {
-        popup.close();
-      }
-    }
+    else r = await openOnPhone();
     await afterOpen(r);
   }, e.currentTarget, 'open the file'));
+  async function openOnPhone(given) {
+    const prog = popup.start('Opening a file', ['Reading the file', 'Copying the songs into the app, so they keep playing after you switch apps'], { hideable: true, done: 'File opened' });
+    try {
+      return await H.openSession(prog, given);
+    } finally {
+      popup.close();
+    }
+  }
 
   // ---------- phone songs ----------
   $('btnMatch').addEventListener('click', (e) => guard(async () => {
@@ -3112,17 +3220,18 @@
     }, 300);
   });
 
-  $('btnImportShaders').addEventListener('click', () => guard(async () => {
+  async function importShaders(given) {
     const prog = popup.start('Importing visuals', ['Reading the files', 'Checking the code'], { done: 'Visuals imported' });
     try {
-      const got = await H.shadersRead(prog);
+      const got = await H.shadersRead(prog, given);
       if (!got) return;
       prog.step(1);
       await addImported(got, 'those files');
     } finally {
       popup.close();
     }
-  }, $('btnImportShaders'), 'import the visuals'));
+  }
+  $('btnImportShaders').addEventListener('click', () => guard(() => importShaders(), $('btnImportShaders'), 'import the visuals'));
 
   // ---- pasting: one box, or Lazy Mixtape Maker's "Multi-pass" (Common, Buffer A-D, Image, and each tab's inputs)
   const mp = { mode: 'one', pass: 'image', code: { common: '', A: '', B: '', C: '', D: '', image: '' },
@@ -3181,11 +3290,19 @@
 
   // A picture or clip for a channel, kept with the shader (named as Lazy Mixtape Maker names the files it keeps).
   function pickChannelFile(type, pass, ch) {
+    const accept = type === 'video' ? 'video/*,.mp4,.webm,.mov,.mkv,.avi,.ogv' : 'image/*,.png,.jpg,.jpeg,.bmp,.gif,.webp';
+    if (H.pickOne) {
+      guard(async () => useChannelFile(await H.pickOne(accept, 'channel', { type, pass, ch }), type, pass, ch), null, 'use that file');
+      return;
+    }
     const inp = document.createElement('input');
     inp.type = 'file';
-    inp.accept = type === 'video' ? 'video/*,.mp4,.webm,.mov,.mkv,.avi,.ogv' : 'image/*,.png,.jpg,.jpeg,.bmp,.gif,.webp';
-    inp.addEventListener('change', () => guard(async () => {
-      const f = inp.files && inp.files[0];
+    inp.accept = accept;
+    inp.addEventListener('change', () => guard(() => useChannelFile(inp.files && inp.files[0], type, pass, ch), null, 'use that file'));
+    inp.click();
+  }
+  async function useChannelFile(f, type, pass, ch) {
+    {
       if (!f) return;
       if (f.size >= 20 * 1024 * 1024) throw new Error(`${f.name} is 20 MB or more, and Lazy Mixtape Maker leaves files that big out of a mix. Pick a smaller ${type === 'video' ? 'clip' : 'picture'}.`);
       const bytes = new Uint8Array(await f.arrayBuffer());
@@ -3203,8 +3320,7 @@
       mp.media[name] = bytes;
       mp.ins[pass][ch] = `${type}:${name}`;
       drawPassEditor();
-    }, null, 'use that file'));
-    inp.click();
+    }
   }
 
   function setPasteMode(mode) {
@@ -3343,6 +3459,7 @@
     state.settings = (await guard(() => H.getSettings())) || {};
     showOutDir();
     await loadDraft();
+    if (auto.migrate) setTimeout(() => saveDraft(true), 2500);
     // the phone's clean-up of song copies goes by the list as it is from now on (not a saved copy of it)
     if (H.useList) H.useList(() => state.tracks);
     // The phone app tells the log what it's doing in the background (keeping copies of songs).
@@ -3369,6 +3486,8 @@
     // the phone puts back the box, tab, searches and scrolling as they were if Android closed the app meanwhile
     await guard(() => restoreUi(), null, 'put back where you were');
     ui.ready = true;
+    // files picked just before Android closed the app (the picker was open): finish what they were picked for
+    if (H.onRestoredPick) H.onRestoredPick((r) => guard(() => finishRestoredPick(r), null, 'use the file you picked'));
     checkUpdates();
     showFileTypes();
     // files double-clicked before the window was ready can open now
@@ -3526,6 +3645,42 @@
     }
     if (back.length) log(`Android closed the app while it was in the background, so it put back where you were: ${back.join(' and ')}.`);
   }
+  async function finishRestoredPick({ purpose, ctx, files }) {
+    const names = files.map((f) => `"${f.name}"`).join(', ');
+    log(`Android closed the app while the file picker was open. The app is back, and ${files.length === 1 ? 'the file' : 'the files'} you picked (${names}) ${files.length === 1 ? 'is' : 'are'} being used now.`);
+    const songBox = async () => {
+      const i = state.tracks.findIndex((t) => t.id === (ctx && ctx.track));
+      if (i < 0) throw new Error(`The song you picked ${names} for isn't on the list any more`);
+      if (!($('infoDlg').open && info.index === i)) await openInfo(i);
+      return state.tracks[i];
+    };
+    if (purpose === 'shaders') {
+      const tab = document.querySelector('.tab[data-tab="shaders"]');
+      if (tab && !tab.classList.contains('active')) tab.click();
+      await importShaders(files);
+    } else if (purpose === 'songs') await addPhoneSongs(files);
+    else if (purpose === 'open') await afterOpen(await openOnPhone(files));
+    else if (purpose === 'cover') {
+      await songBox();
+      await useCoverFile(await H.asFile(files[0]));
+    } else if (purpose === 'clip') {
+      const t = await songBox();
+      const c = await H.pickClip(files.slice(0, 1));
+      if (!c) return;
+      vis.clip = c;
+      vis.choice = '@clip';
+      fillVisualSelect(t);
+      await showVisual();
+      uiSoon(0);
+    } else if (purpose === 'channel' && ctx && mp.ins[ctx.pass]) {
+      const tab = document.querySelector('.tab[data-tab="shaders"]');
+      if (tab && !tab.classList.contains('active')) tab.click();
+      setPasteMode('multi');
+      mp.pass = ctx.pass;
+      await useChannelFile(await H.asFile(files[0]), ctx.type === 'video' ? 'video' : 'texture', ctx.pass, Number(ctx.ch) || 0);
+    }
+  }
+
   if (!isDesktop) {
     // put away: note it straight away (Android may close the app at any moment after)
     document.addEventListener('visibilitychange', () => {
