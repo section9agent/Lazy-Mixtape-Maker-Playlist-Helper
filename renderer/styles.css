@@ -136,7 +136,7 @@ button.icon { font-size: 16px; padding: 6px 10px; }
 .tape-head { display: flex; align-items: baseline; gap: 8px 12px; flex-wrap: wrap; }
 .tape-head h2 { margin: 0; font-size: 16px; letter-spacing: 2px; text-transform: uppercase; color: var(--blue-hot); text-shadow: 0 0 8px var(--blue); }
 .stats { color: var(--muted); font-family: var(--mono); font-size: 12px; white-space: nowrap; }
-.tape-head #btnDupes { margin-left: auto; }
+.tape-head #btnUndo { margin-left: auto; }
 .tracklist { list-style: none; margin: 0; padding: 0 4px 0 0; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 4px; }
 .track { grid-template-columns: 16px 32px 52px 28px 34px 1fr auto auto 28px 28px; cursor: grab; }
 .track.dragging { opacity: 0.4; }
@@ -441,3 +441,16 @@ body.drag-on { overscroll-behavior: none; }
 .media-bar .mb-seek::-moz-range-progress { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--blue), var(--pink)); }
 .media-bar .mb-seek::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: #fff; border: 2px solid var(--pink); }
 .vis-bar { margin-top: 6px; }
+
+/* undo */
+.undo-btn:disabled { opacity: 0.35; }
+.undo-toast { position: fixed; left: 50%; bottom: calc(18px + var(--sab, 0px)); transform: translateX(-50%); z-index: 50; display: flex; align-items: center; gap: 12px;
+  max-width: min(520px, 92vw); padding: 10px 12px 10px 16px; border: 1px solid var(--pink); border-radius: 12px; background: #1a0b3a;
+  box-shadow: 0 0 22px rgba(255, 62, 165, 0.35); color: var(--text); }
+.undo-toast span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.undo-toast button { flex: none; }
+
+/* the song's own file name in the song info box: long names wrap rather than run off a phone screen */
+.file-name { margin: 0; font-family: var(--mono); font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; word-break: break-word; }
+.file-name b { font-family: inherit; color: var(--blue-hot); font-weight: 600; letter-spacing: 1px; margin-right: 6px; }
+.file-name:empty { display: none; }

@@ -104,6 +104,8 @@
       <div class="tape-head">
         <h2>Tracklist</h2>
         <span id="tapeStats" class="stats">0 songs · 0:00</span>
+        <button id="btnUndo" class="ghost small undo-btn" title="Nothing to undo" disabled>↶ Undo</button>
+        <button id="btnRedo" class="ghost small undo-btn" title="Nothing to redo" disabled>↷ Redo</button>
         <button id="btnDupes" class="ghost small" title="Look for songs that are in the list more than once">Check for duplicates</button>
         <button id="btnClear" class="ghost small" title="Remove every song">Clear</button>
       </div>
@@ -139,6 +141,8 @@
     </div>
     <div id="log" class="log" aria-live="polite"></div>
   </footer>
+
+  <div id="undoToast" class="undo-toast hidden" role="status" aria-live="polite"><span id="undoToastText"></span><button type="button" id="undoToastBtn" class="small neon">Undo</button></div>
 
   <dialog id="settingsDlg">
     <form method="dialog" class="dlg">
@@ -207,6 +211,7 @@
           </div>
         </div>
         <div class="info-fields">
+          <p id="infoFileName" class="file-name"></p>
           <label class="field">Title <input id="infoTitle" type="text" maxlength="200"></label>
           <label class="field">Artist <input id="infoArtist" type="text" maxlength="200"></label>
           <label class="check"><input id="infoNoVocals" type="checkbox"> Remove vocals</label>

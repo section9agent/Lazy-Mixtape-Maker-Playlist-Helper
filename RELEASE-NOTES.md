@@ -1,3 +1,25 @@
+## Lazy Mixtape Maker Playlist Helper 0.8.7
+
+**Undo**
+
+- **Undo** and **Redo** buttons above the song list, on both apps (and Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z on the
+  computer). They cover every change to the list: removing songs (one, Clear, or removing duplicates), adding
+  songs, moving them (dragging, ▲▼), saving a song's info box (title, artist, cover, Remove vocals, visual), picking
+  a phone song's file on the computer, Find phone songs, and renaming the mix. Up to 50 steps back.
+- Removing a song, clearing the list or removing duplicates shows a pop-up with its own **Undo** for a few seconds.
+- A song that comes back is in its old place with its cover, info and visual, and still plays: the phone keeps its
+  copy of the song file while Undo can still bring it back.
+- On the phone the history survives Android closing the app in the background.
+- Not undone: opening or starting another mix (they start a fresh history), visuals imported on the Shaders tab
+  (they go into Lazy Mixtape Maker), and on the phone **Save pack** starts the history afresh, because the pack
+  keeps only the songs on the list and the app then deletes the others to free the space. Undo isn't for text
+  you're typing in a box (the box's own undo is).
+
+**File name in song info**
+
+- The song info box shows the song's own file name on both apps, as it was named where it came from (also for
+  songs from a pack or a project, never the name of the phone's private copy). Long names wrap onto more lines.
+
 ## Lazy Mixtape Maker Playlist Helper 0.8.6
 
 **Song previews**

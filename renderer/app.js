@@ -395,7 +395,7 @@
         doc.covers = { ...(doc.covers || {}), ...covers };
         delete doc.coverFiles;
         txt = JSON.stringify(doc);
-        if (H.tidyAutosaveCovers) H.tidyAutosaveCovers(auto.covers).catch(() => {});   // (the live set: covers added meanwhile stay)
+        auto.tidy = true;   // (after the undo history is back, so covers it can bring back stay)
       } else if (splitCovers() && H.listAutosaveCovers) {
         // the whole list in one file (from before 0.8.6, or saved that way when put away): the covers already
         // written as files needn't be written again, and the rest are written now, while the app is in use
@@ -448,6 +448,7 @@
     state.name = s.name === 'Untitled mixtape' ? '' : s.name;
     state.created = s.created;
     state.tracks = s.tracks.map((t) => ({ ...t }));
+    undoClear();   // (another mix: its own history)
     state.status = {};
     state.lastBuild = null;
     state.project = s.project || null;
@@ -483,6 +484,7 @@
     state.name = p.name;
     state.created = new Date().toISOString();
     state.tracks = tracks || projectTracks(p);
+    undoClear();
     state.status = {};
     state.lastBuild = null;
     $('mixName').value = state.name;
@@ -495,6 +497,7 @@
   function leaveProject() {
     state.project = null;
     state.tracks = [];
+    undoClear();
     state.covers = {};
     state.shaders = {};
     state.name = '';
@@ -700,6 +703,7 @@
 
   function addTracks(list) {
     const have = new Set(state.tracks.map(key));
+    const mark = undoMark();
     let added = 0;
     for (const t of list) {
       if (have.has(key(t))) continue;
@@ -712,6 +716,7 @@
       renderTracks();
       saveDraft();
     }
+    if (added) undoCommit(mark, `added ${added} song${added === 1 ? '' : 's'}`);
     const skipped = list.length - added;
     if (list.length > 1 || skipped) log(`Added ${added} song${added === 1 ? '' : 's'}${skipped ? `, ${skipped} already on the list` : ''}.`);
     else if (added && !isDesktop) log(`Added "${[list[0].artist, list[0].title].filter(Boolean).join(' - ') || list[0].filename || 'the song'}".`);
@@ -960,6 +965,136 @@
 
   $('playerClose').addEventListener('click', stopPreview);
 
+  // ---------- undo ----------
+  // Every change to the song list can be undone, and redone: adding, removing, moving and clearing songs, saving a
+  // song's info box, removing duplicates, renaming the mix. Each step keeps the list as it was (the songs
+  // themselves are shared, so a step costs next to nothing) and the covers it used. On the phone the history is
+  // also kept in a file when the app is put away, so it's still there if Android closes the app.
+  const undo = { past: [], future: [], max: 50, nameBefore: undefined, toastTimer: null };
+  const songName = (t) => (t ? `"${[N.cleanArtist(t.artist), t.title].filter(Boolean).join(' - ') || t.filename || 'a song'}"` : 'a song');
+  function undoMark() {
+    const covers = {};
+    for (const t of state.tracks) if (t.cover && state.covers[t.cover]) covers[t.cover] = state.covers[t.cover];
+    return { tracks: state.tracks.slice(), name: state.name, covers };
+  }
+  function undoCommit(mark, label) {
+    undo.past.push({ ...mark, label });
+    if (undo.past.length > undo.max) undo.past.shift();
+    undo.future = [];
+    undoButtons();
+  }
+  function undoPoint(label) {
+    undoCommit(undoMark(), label);
+  }
+  function undoClear() {
+    undo.past = [];
+    undo.future = [];
+    undoButtons();
+  }
+  // every song an undo or redo could bring back (the phone keeps their files until then)
+  function undoTracks() {
+    const seen = new Set();
+    const out = [];
+    for (const st of [...undo.past, ...undo.future]) for (const t of st.tracks) if (!seen.has(t)) { seen.add(t); out.push(t); }
+    return out;
+  }
+  function undoButtons() {
+    const u = $('btnUndo');
+    const r = $('btnRedo');
+    if (!u) return;
+    const last = undo.past[undo.past.length - 1];
+    const next = undo.future[undo.future.length - 1];
+    u.disabled = !last;
+    r.disabled = !next;
+    u.title = last ? `Undo ${last.label}` : 'Nothing to undo';
+    r.title = next ? `Redo ${next.label}` : 'Nothing to redo';
+  }
+  async function undoGo(back) {
+    const from = back ? undo.past : undo.future;
+    const to = back ? undo.future : undo.past;
+    const step = from.pop();
+    if (!step) return;
+    to.push({ ...undoMark(), label: step.label });
+    state.tracks = step.tracks.slice();
+    state.name = step.name || '';
+    $('mixName').value = state.name;
+    Object.assign(state.covers, step.covers || {});
+    // covers kept only as files (the phone, after Android closed the app)
+    const missing = [...new Set(state.tracks.map((t) => t.cover).filter((k) => k && !state.covers[k]))];
+    if (missing.length && H.autoloadCovers) Object.assign(state.covers, await H.autoloadCovers(missing).catch(() => ({})));
+    renderTracks();
+    saveDraft();
+    undoButtons();
+    hideUndoToast();
+    log(`${back ? 'Undid' : 'Redid'} ${step.label}.`);
+  }
+  function undoToast(text) {
+    const box = $('undoToast');
+    $('undoToastText').textContent = text;
+    box.classList.remove('hidden');
+    clearTimeout(undo.toastTimer);
+    undo.toastTimer = setTimeout(hideUndoToast, 7000);
+  }
+  function hideUndoToast() {
+    clearTimeout(undo.toastTimer);
+    $('undoToast').classList.add('hidden');
+  }
+  $('btnUndo').addEventListener('click', () => guard(() => undoGo(true), null, 'undo'));
+  $('btnRedo').addEventListener('click', () => guard(() => undoGo(false), null, 'redo'));
+  $('undoToastBtn').addEventListener('click', () => guard(() => undoGo(true), null, 'undo'));
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k !== 'z' && k !== 'y') return;
+    const tgt = e.target;
+    if (tgt && (tgt.isContentEditable || /^(input|textarea|select)$/i.test(tgt.tagName))) return;   // (their own undo)
+    if (document.querySelector('dialog[open]')) return;
+    e.preventDefault();
+    guard(() => undoGo(k === 'z' && !e.shiftKey), null, 'undo');
+  });
+  // The phone keeps the history in a file (written when the app is put away), as a pool of songs and, for each
+  // step, which of them in which order, so a 300-song list doesn't take 300 songs per step.
+  function undoPack() {
+    const pool = [];
+    const at = new Map();
+    const ref = (t) => {
+      if (!at.has(t)) {
+        at.set(t, pool.length);
+        pool.push(t);
+      }
+      return at.get(t);
+    };
+    const enc = (st) => ({ label: st.label, name: st.name || '', list: st.tracks.map(ref) });
+    return { v: 1, now: state.tracks.map((t) => t.id).join(','), past: undo.past.slice(-20).map(enc), future: undo.future.slice(-20).map(enc), pool };
+  }
+  function undoUnpack(doc) {
+    if (!doc || doc.v !== 1 || !Array.isArray(doc.pool) || doc.now !== state.tracks.map((t) => t.id).join(',')) return false;
+    // (the songs on the list now are the same objects as in the history, so unchanged ones stay shared)
+    const byId = new Map(state.tracks.map((t) => [t.id, t]));
+    const pool = doc.pool.map((t) => {
+      const cur = byId.get(t && t.id);
+      return cur && JSON.stringify(cur) === JSON.stringify(t) ? cur : t;
+    });
+    const dec = (st) => ({ label: String(st.label || 'a change'), name: st.name || '', covers: {}, tracks: (st.list || []).map((i) => pool[i]).filter(Boolean) });
+    undo.past = (doc.past || []).map(dec);
+    undo.future = (doc.future || []).map(dec);
+    undoButtons();
+    return true;
+  }
+  async function keepUndo() {
+    if (isDesktop || !H.keepUndo || !ui.ready) return;
+    try {
+      await H.keepUndo(JSON.stringify(undoPack()));
+    } catch (e) { /* only a convenience */ }
+  }
+  async function restoreUndo() {
+    if (isDesktop || !H.readUndo) return;
+    try {
+      const text = await H.readUndo();
+      if (text) undoUnpack(JSON.parse(text));
+    } catch (e) { /* starts afresh */ }
+  }
+
   // ---------- tracklist ----------
   let dragFrom = -1;
 
@@ -1137,6 +1272,23 @@
     $('infoOwnCover').classList.toggle('active', info.cover === undefined);
   }
 
+  // The song's own file, by the name it had where it came from (never the name of the app's private copy, which the
+  // phone keeps under a made-up name): a song from a pack or a project keeps its original name too.
+  function showFileName(t) {
+    const box = $('infoFileName');
+    box.textContent = '';
+    let label = 'FILE';
+    let text = t.filename || (t.path ? String(t.path).split(/[\\/]/).pop() : '');
+    if (t.source === 'youtube') {
+      label = 'YOUTUBE';
+      text = t.url || (t.videoId ? `https://music.youtube.com/watch?v=${t.videoId}` : '');
+    }
+    if (!text) return;
+    const where = { device: isDesktop ? 'on the phone' : 'on this phone', local: isDesktop ? '' : 'on the computer', lmm: 'in the Lazy Mixtape Maker project' }[t.source] || '';
+    box.append(el('b', '', label), text);
+    box.title = where ? `${text} (${where})` : text;
+  }
+
   // (again: the box as it was when the phone app was put away and Android closed it, its changes still unsaved)
   async function openInfo(i, again) {
     const t = state.tracks[i];
@@ -1153,6 +1305,7 @@
     $('infoResults').textContent = '';
     $('infoFind').disabled = false;
     $('infoBack').classList.toggle('hidden', !again);
+    showFileName(t);
     if (again) {
       $('infoTitle').value = again.title ?? $('infoTitle').value;
       $('infoArtist').value = again.artist ?? $('infoArtist').value;
@@ -1308,6 +1461,9 @@
       Object.assign(state.shaders, own);
     }
     if (H.keepClip && next.visual === '@clip') H.keepClip(next.clip);
+    const flat = (o) => JSON.stringify(o, Object.keys(o).sort());
+    if (flat(next) === flat(t) && JSON.stringify(next.clip || null) === JSON.stringify(t.clip || null)) return;   // (nothing changed: no undo step)
+    undoPoint(`the song info for ${songName(t)}`);
     state.tracks[info.index] = next;
     renderTracks();
     saveDraft();
@@ -2459,6 +2615,7 @@
     d.li.classList.remove('lifted');
     const to = Array.prototype.indexOf.call(d.ol.children, d.li);
     if (to >= 0 && to !== d.from) {
+      undoPoint(`moving ${songName(state.tracks[d.from])}`);
       const [moved] = state.tracks.splice(d.from, 1);
       state.tracks.splice(to, 0, moved);
       saveDraft();
@@ -2495,9 +2652,12 @@
       const rm = el('button', 'remove', '✕');
       rm.title = t.source === 'lmm' ? 'Take this song out of the mix' : 'Remove from the mixtape';
       rm.addEventListener('click', () => {
+        const label = `removing ${songName(t)}`;
+        undoPoint(label);
         state.tracks.splice(i, 1);
         renderTracks();
         saveDraft();
+        undoToast(`Removed ${songName(t)}`);
       });
       const stEl = el('span', 'state ' + (st ? st.cls : ''), st ? st.text : '');
       if (t.source === 'device' && isDesktop) {
@@ -2506,6 +2666,7 @@
         stEl.addEventListener('click', () => guard(async () => {
           const f = await H.pickOneFile();
           if (f) {
+            undoPoint(`picking the file for ${songName(t)}`);
             state.tracks[i] = { ...f, id: t.id };
             renderTracks();
             saveDraft();
@@ -2519,6 +2680,7 @@
         const move = (d) => {
           const j = i + d;
           if (j < 0 || j >= state.tracks.length) return;
+          undoPoint(`moving ${songName(t)}`);
           [state.tracks[i], state.tracks[j]] = [state.tracks[j], state.tracks[i]];
           renderTracks();
           saveDraft();
@@ -2572,6 +2734,12 @@
         e.stopPropagation();
         if (dragFrom < 0) return;
         let to = i + (li.classList.contains('drop-below') ? 1 : 0);
+        if (to === dragFrom || to === dragFrom + 1) {
+          dragFrom = -1;
+          renderTracks();
+          return;
+        }
+        undoPoint(`moving ${songName(state.tracks[dragFrom])}`);
         const [moved] = state.tracks.splice(dragFrom, 1);
         if (dragFrom < to) to--;
         state.tracks.splice(to, 0, moved);
@@ -2589,11 +2757,14 @@
   }
 
   $('btnClear').addEventListener('click', () => {
-    if (!state.tracks.length || !confirm('Remove every song from the tracklist?')) return;
+    if (!state.tracks.length || !confirm('Remove every song from the tracklist? (Undo brings them back.)')) return;
+    const n = state.tracks.length;
+    undoPoint(`clearing ${n} song${n === 1 ? '' : 's'}`);
     state.tracks = [];
     state.status = {};
     renderTracks();
     saveDraft();
+    undoToast(`Removed all ${n} song${n === 1 ? '' : 's'}`);
   });
 
   // ---------- duplicates ----------
@@ -2668,7 +2839,9 @@
       if (d.returnValue !== 'remove') return;
       const drop = new Set(picks.flatMap((f) => f()));
       if (!drop.size) return;
+      undoPoint(`removing ${drop.size} duplicate${drop.size === 1 ? '' : 's'}`);
       state.tracks = state.tracks.filter((_, i) => !drop.has(i));
+      setTimeout(() => undoToast(`Removed ${drop.size} duplicate${drop.size === 1 ? '' : 's'}`), 0);
       renderTracks();
       saveDraft();
       log(`Removed ${drop.size} duplicate${drop.size === 1 ? '' : 's'}.${state.project ? (isDesktop ? ' Press "Save to project" to change the mix.' : ' Press "Save pack" and open the pack on your computer to save it into the project.') : ''}`, 'good');
@@ -2676,10 +2849,13 @@
     d.showModal();
   });
 
+  $('mixName').addEventListener('focus', () => { undo.nameBefore = state.name; });
   $('mixName').addEventListener('input', () => {
+    if (undo.nameBefore !== undefined && undo.nameBefore === state.name) undoPoint('renaming the mix');
     state.name = $('mixName').value.trim();
     saveDraft();
   });
+  $('mixName').addEventListener('blur', () => { undo.nameBefore = undefined; });
 
   // ---------- sessions ----------
   $('btnNew').addEventListener('click', () => {
@@ -2711,6 +2887,12 @@
         where = await H.saveSession(session(), (m, kind) => log(m, kind), prog);
       } finally {
         popup.close();
+      }
+      // the pack keeps only the songs on the list and the app deletes the rest to free the space, so songs taken
+      // off before can't come back with Undo
+      if (where && (undo.past.length || undo.future.length)) {
+        undoClear();
+        log('Undo starts afresh from this pack: songs taken off the list before were deleted from the app to free the space.');
       }
     }
     if (where) {
@@ -2810,6 +2992,7 @@
       deskJob.end();
     }
     let found = 0;
+    if (Object.keys(res.found).length) undoPoint('finding the phone songs');
     state.tracks = state.tracks.map((t) => {
       const f = res.found[t.id];
       if (!f) return t;
@@ -3459,9 +3642,15 @@
     state.settings = (await guard(() => H.getSettings())) || {};
     showOutDir();
     await loadDraft();
+    await restoreUndo();
+    if (auto.tidy && H.tidyAutosaveCovers) {
+      // cover files no song uses, now or in what Undo can bring back
+      const back = new Set(undoTracks().map((t) => t.cover).filter(Boolean));
+      H.tidyAutosaveCovers({ has: (k) => auto.covers.has(k) || back.has(k) || state.tracks.some((t) => t.cover === k) }).catch(() => {});
+    }
     if (auto.migrate) setTimeout(() => saveDraft(true), 2500);
     // the phone's clean-up of song copies goes by the list as it is from now on (not a saved copy of it)
-    if (H.useList) H.useList(() => state.tracks);
+    if (H.useList) H.useList(() => [...state.tracks, ...undoTracks()]);   // (songs Undo can bring back keep their files)
     // The phone app tells the log what it's doing in the background (keeping copies of songs).
     window.addEventListener('helper-note', (e) => { if (e.detail && e.detail.msg) log(e.detail.msg, e.detail.kind); });
     // Android may close the app while it's in the background, so save the mixtape whenever it's put away.
@@ -3684,9 +3873,15 @@
   if (!isDesktop) {
     // put away: note it straight away (Android may close the app at any moment after)
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') writeUi();
+      if (document.visibilityState === 'hidden') {
+        writeUi();
+        keepUndo();
+      }
     });
-    window.addEventListener('pagehide', () => writeUi());
+    window.addEventListener('pagehide', () => {
+      writeUi();
+      keepUndo();
+    });
     // and a moment after each change, in case the note when it's put away doesn't get written in time
     for (const ev of ['input', 'change', 'click', 'close']) document.addEventListener(ev, () => uiSoon(), true);
     document.addEventListener('scroll', () => uiSoon(1500), { capture: true, passive: true });

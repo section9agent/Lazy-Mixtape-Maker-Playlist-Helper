@@ -1600,7 +1600,7 @@
   // cover files no song uses any more
   async function tidyAutosaveCovers(keep) {
     if (!P.Filesystem) return;
-    const want = keep instanceof Set ? keep : new Set(keep || []);
+    const want = keep && typeof keep.has === 'function' ? keep : new Set(keep || []);
     let files = [];
     try {
       files = (await P.Filesystem.readdir({ path: AUTO_COVERS, directory: 'DATA' })).files || [];
@@ -1628,6 +1628,23 @@
     try {
       const r = await P.Filesystem.readFile({ path: UI_FILE, directory: 'DATA', encoding: 'utf8' });
       return (r && r.data) ? String(r.data) : '';
+    } catch (e) {
+      return '';
+    }
+  }
+  // The song list's undo history, kept when the app is put away (see app.js).
+  const UNDO_FILE = 'undo-history.json';
+  async function keepUndo(text) {
+    if (!P.Filesystem) return;
+    await P.Filesystem.writeFile({ path: `${UNDO_FILE}.saving`, data: String(text), directory: 'DATA', encoding: 'utf8', recursive: true });
+    await P.Filesystem.deleteFile({ path: UNDO_FILE, directory: 'DATA' }).catch(() => {});
+    await P.Filesystem.rename({ from: `${UNDO_FILE}.saving`, to: UNDO_FILE, directory: 'DATA', toDirectory: 'DATA' });
+  }
+  async function readUndo() {
+    if (!P.Filesystem) return '';
+    try {
+      const r = await P.Filesystem.readFile({ path: UNDO_FILE, directory: 'DATA', encoding: 'utf8' });
+      return r && r.data ? String(r.data) : '';
     } catch (e) {
       return '';
     }
@@ -1847,6 +1864,8 @@
     listAutosaveCovers,
     keepUi,
     readUi,
+    keepUndo,
+    readUndo,
     autoloadCovers,
     tidyAutosaveCovers,
     autoload,
