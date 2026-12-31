@@ -1,3 +1,8 @@
+## Lazy Mixtape Maker Playlist Helper 0.8.9
+
+- A long message in the song info box's video area (a long file name, or the player's reason a video can't
+  play) wraps inside the box on a phone instead of running off its sides.
+
 ## Lazy Mixtape Maker Playlist Helper 0.8.8
 
 **Videos in the phone's song info box**

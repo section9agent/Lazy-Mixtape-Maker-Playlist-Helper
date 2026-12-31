@@ -454,3 +454,6 @@ body.drag-on { overscroll-behavior: none; }
 .file-name { margin: 0; font-family: var(--mono); font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; word-break: break-word; }
 .file-name b { font-family: inherit; color: var(--blue-hot); font-weight: 600; letter-spacing: 1px; margin-right: 6px; }
 .file-name:empty { display: none; }
+
+/* a long message in the video box (a file name, the player's reason) wraps inside it and scrolls if it must */
+.vis-msg { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; word-break: break-word; overflow-y: auto; }
