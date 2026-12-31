@@ -281,7 +281,11 @@
   // Every change is saved on its own a moment later (and at once when the app is put away), in the app's own storage
   // as a file, so a long list with cover pictures fits (the browser's small storage could run out and lose it).
   // Opening the app again carries on from it.
-  const auto = { timer: null, saving: null, again: false, last: '' };
+  // On the phone the cover pictures are kept as files of their own, each written once, and the auto save holds only
+  // their names: saving the whole list with every cover in it each time (12 MB or more for a long list) made the app
+  // use a lot of memory at the very moment it was put away, which is when Android picks apps to close.
+  const auto = { timer: null, saving: null, again: false, last: '', covers: new Set() };
+  const splitCovers = () => !!(H.autosaveCovers && H.autoloadCovers);
   function saveDraft(now) {
     clearTimeout(auto.timer);
     auto.timer = setTimeout(() => autoSaveNow(), now === true ? 0 : 1200);
@@ -293,18 +297,45 @@
     }
     auto.saving = (async () => {
       let text;
+      let same;
+      let newCovers = null;
       try {
-        text = S.serialize(session());
+        const ses = session();
+        if (splitCovers()) {
+          // (each cover stands in as a tiny placeholder: a song whose picture is missing loses its cover link)
+          const real = ses.covers || {};
+          const stub = {};
+          for (const k of Object.keys(real)) if (typeof real[k] === 'string' && real[k]) stub[k] = 'AAAA';
+          const doc = JSON.parse(S.serialize({ ...ses, covers: stub }));
+          doc.coverFiles = Object.keys(doc.covers || {});
+          delete doc.covers;
+          newCovers = {};
+          for (const k of doc.coverFiles) if (!auto.covers.has(k)) newCovers[k] = real[k];
+          const saved = doc.saved;
+          delete doc.saved;
+          same = JSON.stringify(doc);
+          doc.saved = saved;
+          text = JSON.stringify(doc, null, 1);
+        } else {
+          text = S.serialize(ses);
+          same = text.replace(/"saved": "[^"]*"/, '');
+        }
       } catch (e) {
         return;
       }
-      if (text === auto.last) return;
+      if (same === auto.last) return;
       let ok = false;
-      if (H.autosave) ok = await H.autosave(text).catch(() => false);
+      if (newCovers && Object.keys(newCovers).length) {
+        // the pictures first, so the list never names one that isn't there
+        const done = await H.autosaveCovers(newCovers).catch(() => []);
+        for (const k of done || []) auto.covers.add(k);
+        if (Object.keys(newCovers).some((k) => !auto.covers.has(k))) text = null;
+      }
+      if (text && H.autosave) ok = await H.autosave(text).catch(() => false);
       try {
         // (a long list with covers is only kept in the file: the browser's own storage is small and slow)
         // (on the phone the file is enough: big writes to the browser's storage can hold up the app's other notes there)
-        if ((text.length > 2e6 || !isDesktop) && ok) localStorage.removeItem('lmmh-draft');
+        if ((!text || text.length > 2e6 || !isDesktop) && (ok || !text)) localStorage.removeItem('lmmh-draft');
         else {
           localStorage.setItem('lmmh-draft', text);
           ok = true;
@@ -312,7 +343,7 @@
       } catch (e) {
         localStorage.removeItem('lmmh-draft');   // too big for the browser's storage: the file has it
       }
-      if (ok) auto.last = text;
+      if (ok) auto.last = same;
       const st = $('saveState');
       st.classList.toggle('bad', !ok);
       st.textContent = ok ? `Saved automatically at ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
@@ -342,8 +373,20 @@
     }
     if (!txt) return;
     try {
+      let doc = null;
+      try {
+        doc = JSON.parse(txt);
+      } catch (e) { /* S.parse says what's wrong */ }
+      if (doc && Array.isArray(doc.coverFiles) && H.autoloadCovers) {
+        // the phone's auto save: its cover pictures are files of their own
+        const covers = await H.autoloadCovers(doc.coverFiles).catch(() => ({}));
+        for (const k of Object.keys(covers)) auto.covers.add(k);
+        doc.covers = { ...(doc.covers || {}), ...covers };
+        delete doc.coverFiles;
+        txt = JSON.stringify(doc);
+        if (H.tidyAutosaveCovers) H.tidyAutosaveCovers(auto.covers).catch(() => {});   // (the live set: covers added meanwhile stay)
+      }
       await setSession(S.parse(txt), true);
-      auto.last = txt;
       if (state.tracks.length || state.name) {
         $('saveState').textContent = 'Carried on from where you were (saved automatically)';
         log(`Carried on with "${state.name || 'Untitled mixtape'}" (${state.tracks.length} song${state.tracks.length === 1 ? '' : 's'}) from where you left off.`);
@@ -660,8 +703,10 @@
   }
 
   // ---------- YouTube Music ----------
+  let lastResults = null;   // (put back on the phone after Android closed the app)
   function renderResults(list) {
     const box = $('results');
+    lastResults = list;
     box.textContent = '';
     if (!list.length) {
       box.appendChild(el('p', 'hint', 'Nothing found. Try other words.'));
@@ -853,14 +898,80 @@
     return key && state.covers[key] ? `data:image/jpeg;base64,${state.covers[key]}` : '';
   }
 
+  // The song list shows each cover as a small copy (128 pixels), made once when its row comes into view, so a long
+  // list doesn't hold hundreds of full-size pictures (each about 1.4 MB once drawn), which on a phone made Android
+  // close the app sooner while it was in the background.
+  const small = { made: new Map(), want: new Map(), busy: false, seen: null };
+  function smallCover(key, img) {
+    const got = small.made.get(key);
+    if (got) {
+      img.src = got;
+      return;
+    }
+    if (!small.seen && 'IntersectionObserver' in window) {
+      small.seen = new IntersectionObserver((ents) => {
+        for (const e of ents) {
+          if (!e.isIntersecting) continue;
+          small.seen.unobserve(e.target);
+          const k = e.target.dataset.cover;
+          if (!small.want.has(k)) small.want.set(k, []);
+          small.want.get(k).push(e.target);
+        }
+        makeSmallCovers();
+      }, { rootMargin: '600px 0px' });
+    }
+    img.dataset.cover = key;
+    if (small.seen) small.seen.observe(img);
+    else img.src = coverUrl(key);
+  }
+  async function makeSmallCovers() {
+    if (small.busy) return;
+    small.busy = true;
+    try {
+      while (small.want.size) {
+        const [key, imgs] = small.want.entries().next().value;
+        small.want.delete(key);
+        let url = small.made.get(key);
+        if (!url && state.covers[key]) {
+          url = await shrinkCover(state.covers[key], 128).catch(() => '');
+          if (!url) url = coverUrl(key);   // (couldn't be made smaller: the cover as it is)
+          small.made.set(key, url);
+        }
+        for (const im of imgs) if (url && im.dataset.cover === key) im.src = url;
+      }
+    } finally {
+      small.busy = false;
+    }
+  }
+  async function shrinkCover(b64, size) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: 'image/jpeg' });
+    const pic = await createImageBitmap(blob);
+    const side = Math.min(pic.width, pic.height);   // the middle square, as the list shows it
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const g = c.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(pic, (pic.width - side) / 2, (pic.height - side) / 2, side, side, 0, 0, size, size);
+    if (pic.close) pic.close();
+    return c.toDataURL('image/jpeg', 0.85);
+  }
+
   function coverThumb(t) {
     const box = el('span', 'cover-thumb');
-    const src = t.cover ? coverUrl(t.cover) : t.cover === '' ? '' : t.thumbnail || '';
-    if (src) {
+    const mine = !!(t.cover && state.covers[t.cover]);
+    const src = mine ? '' : t.cover ? coverUrl(t.cover) : t.cover === '' ? '' : t.thumbnail || '';
+    if (src || mine) {
       const img = document.createElement('img');
-      img.src = src;
+      if (mine) smallCover(t.cover, img);
+      else {
+        img.src = src;
+        img.loading = 'lazy';
+      }
       img.alt = '';
-      img.loading = 'lazy';
       img.onerror = () => img.remove();
       box.appendChild(img);
     } else box.textContent = t.cover === '' ? '' : '♪';
@@ -932,7 +1043,7 @@
     });
   }
 
-  const info = { index: -1, cover: undefined, pending: {}, ownCover: null, token: 0 };
+  const info = { index: -1, cover: undefined, pending: {}, ownCover: null, token: 0, found: null, chosen: -1 };
 
   function showInfoCover() {
     const t = state.tracks[info.index];
@@ -955,11 +1066,13 @@
     $('infoOwnCover').classList.toggle('active', info.cover === undefined);
   }
 
-  async function openInfo(i) {
+  // (again: the box as it was when the phone app was put away and Android closed it, its changes still unsaved)
+  async function openInfo(i, again) {
     const t = state.tracks[i];
     if (!t) return;
-    Object.assign(info, { index: i, cover: t.cover, pending: {}, ownCover: null, token: info.token + 1 });
+    Object.assign(info, { index: i, cover: t.cover, pending: {}, ownCover: null, token: info.token + 1, found: null, chosen: -1 });
     ytSearchToken++;   // an earlier song's music video search is left behind
+    vis.ytFound = null;
     $('visYtFound').classList.add('hidden');
     $('visYtResults').textContent = '';
     const tok = info.token;
@@ -968,6 +1081,15 @@
     $('infoNoVocals').checked = !!t.noVocals;
     $('infoResults').textContent = '';
     $('infoFind').disabled = false;
+    $('infoBack').classList.toggle('hidden', !again);
+    if (again) {
+      $('infoTitle').value = again.title ?? $('infoTitle').value;
+      $('infoArtist').value = again.artist ?? $('infoArtist').value;
+      $('infoNoVocals').checked = !!again.noVocals;
+      info.cover = again.cover === 'own' ? undefined : again.cover;
+      info.pending = again.pending || {};
+      if (Array.isArray(again.found)) showInfoMatches(again.found, tok, again.chosen);
+    }
     $('infoOriginal').textContent = isDesktop
       ? (state.project ? 'Saved into the Lazy Mixtape Maker project with your other changes.' : 'Written into the song files in the mixtape folder (never into your own files).')
       : 'Carried to the computer in the song pack, cover pictures included.';
@@ -975,7 +1097,7 @@
     const d = $('infoDlg');
     d.returnValue = '';
     d.showModal();
-    openVisual(t).catch((e) => log(e.message || String(e), 'err'));
+    openVisual(t, again).catch((e) => log(e.message || String(e), 'err'));
     if (isDesktop && (t.source === 'local' || t.source === 'lmm')) {
       const b64 = await H.fileCover(t, state.project && state.project.file).catch(() => null);
       if (tok === info.token) {
@@ -1024,13 +1146,20 @@
       throw err;
     }
     if (tok !== info.token) return;
+    showInfoMatches(found, tok, -1);
+  }, e.currentTarget));
+
+  function showInfoMatches(found, tok, chosen) {
+    const box = $('infoResults');
+    info.found = found;
+    info.chosen = chosen;
     box.textContent = '';
     if (!found.length) {
       box.appendChild(el('p', 'hint', 'No matches. Try a shorter title, or fix the artist, and look again.'));
       return;
     }
     box.appendChild(el('p', 'hint', 'Pick the right one. Its title, artist and cover go into the boxes above; nothing is kept until you press Save.'));
-    for (const r of found) {
+    found.forEach((r, n) => {
       const row = el('div', 'info-match');
       const pic = el('span', 'cover-thumb');
       if (r.thumb) {
@@ -1045,11 +1174,13 @@
       txt.append(el('div', 'title', r.title), el('div', 'sub', [r.artist, r.album, r.year, r.duration ? N.fmtTime(r.duration) : '', r.from].filter(Boolean).join(' · ')));
       const use = el('button', 'small', 'Use this');
       use.type = 'button';
+      if (n === chosen) row.classList.add('chosen');
       use.addEventListener('click', () => guard(async () => {
         $('infoTitle').value = r.title;
         $('infoArtist').value = r.artist;
         box.querySelectorAll('.info-match').forEach((x) => x.classList.remove('chosen'));
         row.classList.add('chosen');
+        info.chosen = n;
         if (r.cover) {
           use.textContent = 'Getting the cover…';
           try {
@@ -1066,8 +1197,8 @@
       }, use));
       row.append(pic, txt, use);
       box.appendChild(row);
-    }
-  }, e.currentTarget));
+    });
+  }
 
   $('infoDlg').addEventListener('close', () => {
     const d = $('infoDlg');
@@ -1112,7 +1243,7 @@
   // Maker's own engines, so the preview says so (and shows the Jaguar's still picture where it can).
   const V = window.HelperVisuals;
   const vis = { own: [], media: {}, loaded: false, lib: null, found: false, where: '', vlm: false, view: null,
-    choice: '', clip: null, token: 0, audio: null, ctx: null, playing: false };
+    choice: '', clip: null, token: 0, audio: null, ctx: null, playing: false, ytFound: null };
 
   async function visualsLibrary(force) {
     if (!vis.loaded || force) {
@@ -1821,9 +1952,13 @@
     $('visCardArtist').textContent = N.cleanArtist($('infoArtist').value || '');
   }
 
-  async function openVisual(t) {
+  async function openVisual(t, again) {
     vis.choice = t.visual || '';
     vis.clip = t.visual === '@clip' && t.clip ? { ...t.clip } : null;
+    if (again && typeof again.visChoice === 'string') {
+      vis.choice = again.visChoice;
+      vis.clip = again.visClip ? { ...again.visClip } : null;
+    }
     if (vis.choice === '@clip' && !vis.clip) vis.choice = '';
     stopSong();
     fillVisualSelect(t);
@@ -1832,6 +1967,27 @@
     fillVisualSelect(t);
     showCard(t);
     await showVisual();
+    if (!again) return;
+    if (again.ytRow) {
+      $('visYtRow').classList.remove('hidden');
+      if (again.ytUrl) $('visYtUrl').value = again.ytUrl;
+    }
+    if (again.ytFound && Array.isArray(again.ytFound.found)) {
+      $('visYtFound').classList.remove('hidden');
+      $('visYtQuery').value = again.ytFound.query || '';
+      showVideoHits(again.ytFound.found);
+    } else if (again.ytQuery) {
+      $('visYtFound').classList.remove('hidden');
+      $('visYtQuery').value = again.ytQuery;
+    }
+    if (again.listOpen) {
+      openVisList(true);
+      if (again.visFind) {
+        $('visFind').value = again.visFind;
+        renderVisList();
+      }
+      if (again.listScroll) $('visItems').scrollTop = again.listScroll;
+    }
   }
 
   $('visSelect').addEventListener('change', () => guard(async () => {
@@ -1927,6 +2083,11 @@
       return;
     }
     if (tok !== ytSearchToken) return;
+    vis.ytFound = { query, found };
+    showVideoHits(found);
+  }
+  function showVideoHits(found) {
+    const box = $('visYtResults');
     box.textContent = '';
     if (!found.length) {
       box.appendChild(el('div', 'yt-msg', 'YouTube found no videos for that. Change the words above and search again, or paste a link.'));
@@ -3205,10 +3366,175 @@
     });
     window.addEventListener('pagehide', () => saveDraft(true));
     renderTracks();
+    // the phone puts back the box, tab, searches and scrolling as they were if Android closed the app meanwhile
+    await guard(() => restoreUi(), null, 'put back where you were');
+    ui.ready = true;
     checkUpdates();
     showFileTypes();
     // files double-clicked before the window was ready can open now
     window.dispatchEvent(new Event('lmmh-started'));
+  }
+
+  // ---------- coming back to where you were (phone) ----------
+  // Android closes an app that's in the background when it wants the memory (switching to Chrome to look a song up is
+  // enough), and the app starts again from the top when you come back. The mix is in the auto save, but an open song
+  // info box, what you'd typed in it, the tab, searches and where you'd scrolled to were lost. So the app notes where
+  // you are whenever it's put away (and a moment after each change), and puts it all back when it starts again.
+  // Changes in a box come back unsaved: Save keeps them, Cancel drops them, as before.
+  const ui = { timer: null, ready: false, writing: null, again: false };
+  const UI_MAX_AGE = 12 * 3600e3;
+  function uiListKey() {
+    return `${state.created || ''}|${state.tracks.length}`;
+  }
+  function uiScrolls() {
+    const out = {};
+    const page = document.scrollingElement;
+    if (page && page.scrollTop) out.page = page.scrollTop;
+    for (const id of ['tracklist', 'results', 'shaderList']) if ($(id) && $(id).scrollTop) out[id] = $(id).scrollTop;
+    return out;
+  }
+  function uiSnapshot() {
+    const snap = { v: 1, at: Date.now(), list: uiListKey(), tab: (document.querySelector('.tab.active') || {}).dataset?.tab || 'yt',
+      inputs: {}, scroll: uiScrolls() };
+    for (const id of ['searchBox', 'linkBox', 'shaderPaste', 'shaderPasteName']) if ($(id).value) snap.inputs[id] = $(id).value;
+    if (lastResults && $('results').querySelector('.result')) snap.results = lastResults;
+    if (mp.mode === 'multi' || Object.values(mp.code).some((c) => c.trim())) snap.paste = { mode: mp.mode, pass: mp.pass, code: mp.code, ins: mp.ins };
+    const info0 = $('infoDlg');
+    if (info0.open && state.tracks[info.index]) {
+      const t = state.tracks[info.index];
+      const d = { id: 'info', index: info.index, track: t.id, title: $('infoTitle').value, artist: $('infoArtist').value,
+        noVocals: $('infoNoVocals').checked, cover: info.cover === undefined ? 'own' : info.cover, pending: {},
+        visChoice: vis.choice, ytRow: !$('visYtRow').classList.contains('hidden'), ytUrl: $('visYtUrl').value,
+        listOpen: !$('visList').classList.contains('hidden'), visFind: $('visFind').value, listScroll: $('visItems').scrollTop,
+        scroll: info0.scrollTop || 0 };
+      if (info.cover && info.pending[info.cover]) d.pending[info.cover] = info.pending[info.cover];
+      if (vis.clip) {
+        const { url, ...clip } = vis.clip;   // (a clip's address is made again when it's shown)
+        d.visClip = clip;
+      }
+      if (info.found) {
+        d.found = info.found;
+        d.chosen = info.chosen;
+      }
+      if (!$('visYtFound').classList.contains('hidden')) {
+        if (vis.ytFound) d.ytFound = vis.ytFound;
+        else d.ytQuery = $('visYtQuery').value;
+      }
+      snap.dialog = d;
+    } else if ($('dupeDlg').open) {
+      snap.dialog = { id: 'dupe', picks: Object.fromEntries([...$('dupeList').querySelectorAll('input[type=radio]:checked')].map((r) => [r.name, r.value])),
+        scroll: $('dupeDlg').scrollTop || 0 };
+    } else if ($('settingsDlg').open) snap.dialog = { id: 'settings' };
+    else if ($('aboutDlg').open) snap.dialog = { id: 'about' };
+    return snap;
+  }
+  async function writeUi() {
+    if (isDesktop || !ui.ready) return;
+    if (ui.writing) {
+      ui.again = true;
+      return;
+    }
+    clearTimeout(ui.timer);
+    ui.writing = (async () => {
+      let text = '';
+      try {
+        text = JSON.stringify(uiSnapshot());
+      } catch (e) {
+        return;
+      }
+      if (H.keepUi) await H.keepUi(text).catch(() => {});
+      else {
+        try {
+          localStorage.setItem('lmmh-ui', text);
+        } catch (e) { /* only a convenience */ }
+      }
+    })();
+    try {
+      await ui.writing;
+    } finally {
+      ui.writing = null;
+      if (ui.again) {
+        ui.again = false;
+        uiSoon();
+      }
+    }
+  }
+  function uiSoon(ms = 700) {
+    if (isDesktop || !ui.ready) return;
+    clearTimeout(ui.timer);
+    ui.timer = setTimeout(writeUi, ms);
+  }
+  async function restoreUi() {
+    if (isDesktop) return;
+    let snap = null;
+    try {
+      const text = H.readUi ? await H.readUi() : localStorage.getItem('lmmh-ui');
+      snap = text ? JSON.parse(text) : null;
+    } catch (e) {
+      snap = null;
+    }
+    if (!snap || snap.v !== 1 || !(Date.now() - snap.at < UI_MAX_AGE)) return;
+    const back = [];
+    const tab = document.querySelector(`.tab[data-tab="${snap.tab}"]`);
+    if (tab && !tab.classList.contains('active')) {
+      tab.click();
+      back.push('the tab');
+    }
+    for (const [id, v] of Object.entries(snap.inputs || {})) if ($(id) && typeof v === 'string') $(id).value = v;
+    if (Array.isArray(snap.results) && snap.results.length) renderResults(snap.results);
+    if (snap.paste && snap.paste.code) {
+      Object.assign(mp.code, snap.paste.code);
+      // (a picture or clip picked for a channel isn't kept: that channel goes back to noise, to be picked again)
+      for (const k of Object.keys(mp.ins)) {
+        const got = (snap.paste.ins && snap.paste.ins[k]) || {};
+        mp.ins[k] = Object.fromEntries(Object.entries(got).filter(([, v]) => typeof v === 'string' && !/^(texture|video):/.test(v)));
+      }
+      mp.pass = snap.paste.pass || 'image';
+      setPasteMode(snap.paste.mode === 'multi' ? 'multi' : 'one');
+    }
+    const d = snap.dialog;
+    const sameList = snap.list === uiListKey();
+    if (d && d.id === 'info' && sameList) {
+      let i = state.tracks[d.index] && state.tracks[d.index].id === d.track ? d.index : state.tracks.findIndex((t) => t.id === d.track);
+      if (i >= 0) {
+        await openInfo(i, d);
+        const t = state.tracks[i];
+        back.push(`the song info for "${[t.artist, t.title].filter(Boolean).join(' - ') || t.filename || `song ${i + 1}`}", with the changes you hadn't saved yet`);
+        if (d.scroll) setTimeout(() => { $('infoDlg').scrollTop = d.scroll; }, 400);
+      }
+    } else if (d && d.id === 'dupe' && sameList) {
+      $('btnDupes').click();
+      if ($('dupeDlg').open) {
+        for (const [name, value] of Object.entries(d.picks || {})) {
+          const r = $('dupeList').querySelector(`input[type=radio][name="${CSS.escape(name)}"][value="${CSS.escape(value)}"]`);
+          if (r && !r.checked) {
+            r.checked = true;
+            r.dispatchEvent(new Event('change'));
+          }
+        }
+        if (d.scroll) $('dupeDlg').scrollTop = d.scroll;
+        back.push('the duplicates you were going through');
+      }
+    } else if (d && d.id === 'settings') await openSettings();
+    else if (d && d.id === 'about') $('btnAbout').click();
+    // where the page and lists were scrolled to (once they've drawn)
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const sc = snap.scroll || {};
+    for (const [id, top] of Object.entries(sc)) {
+      if (id === 'page' && document.scrollingElement) document.scrollingElement.scrollTop = top;
+      else if ($(id)) $(id).scrollTop = top;
+    }
+    if (back.length) log(`Android closed the app while it was in the background, so it put back where you were: ${back.join(' and ')}.`);
+  }
+  if (!isDesktop) {
+    // put away: note it straight away (Android may close the app at any moment after)
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') writeUi();
+    });
+    window.addEventListener('pagehide', () => writeUi());
+    // and a moment after each change, in case the note when it's put away doesn't get written in time
+    for (const ev of ['input', 'change', 'click', 'close']) document.addEventListener(ev, () => uiSoon(), true);
+    document.addEventListener('scroll', () => uiSoon(1500), { capture: true, passive: true });
   }
 
   start();

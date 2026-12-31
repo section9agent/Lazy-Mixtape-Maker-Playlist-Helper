@@ -424,3 +424,6 @@ body.drag-on { overscroll-behavior: none; }
 .yt-hit .yt-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .yt-hit .yt-title { font-weight: 600; font-size: 14px; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .yt-hit .yt-by { font-size: 12px; color: var(--muted, #9aa0c8); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+/* the song info box put back as it was after Android closed the app */
+.back-note { margin: -6px 0 0; padding: 8px 10px; border: 1px solid rgba(41, 198, 255, 0.45); border-radius: 8px; background: rgba(41, 198, 255, 0.08); color: var(--text); }

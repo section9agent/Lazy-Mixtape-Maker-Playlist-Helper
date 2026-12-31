@@ -1,3 +1,20 @@
+## Lazy Mixtape Maker Playlist Helper 0.8.5
+
+**The phone app comes back where you left it**
+
+- Android closes apps in the background when it wants the memory, and switching to Chrome to look up a song is
+  enough. The phone app then started from the top: the mix was kept, but an open song info box and everything you'd
+  done in it was gone. Now the app notes where you are whenever you switch away, and puts it back when it starts
+  again: the song info box with your unsaved title, artist, cover choice, Remove vocals, visual, YouTube link, music
+  video search and the visual list's search, plus the tab you were on, what you'd typed in the search and paste boxes,
+  search results, the duplicates you were going through, and where you'd scrolled to. Your changes come back
+  unsaved: Save keeps them, Cancel drops them. A line in the box says it was put back.
+- Not put back: a song preview that was playing, a job's progress window, and a picture or clip picked for a
+  multi-pass shader channel (pick those again).
+- The phone app uses less memory, so Android should close it less often: the song list shows small copies of the
+  covers, and the auto save keeps each cover as its own file, written once, instead of writing the whole list with
+  every cover (about 18 MB for 304 songs) each time something changed and each time you switched away.
+
 ## Lazy Mixtape Maker Playlist Helper 0.8.4
 
 **A progress window on the computer too**

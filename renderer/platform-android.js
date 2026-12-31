@@ -1500,6 +1500,74 @@
     await P.Filesystem.rename({ from: `${AUTO_FILE}.saving`, to: AUTO_FILE, directory: 'DATA', toDirectory: 'DATA' });
     return true;
   }
+  // The auto save's cover pictures, a file each (written once; the auto save itself only names them).
+  const AUTO_COVERS = 'autosave-covers';
+  async function autosaveCovers(map) {
+    const done = [];
+    if (!P.Filesystem) return done;
+    for (const [key, b64] of Object.entries(map || {})) {
+      if (!/^[0-9a-f]{16}$/.test(key)) continue;
+      try {
+        await P.Filesystem.writeFile({ path: `${AUTO_COVERS}/${key}.jpg`, data: String(b64), directory: 'DATA', recursive: true });
+        done.push(key);
+      } catch (e) {
+        // left out: the next auto save tries it again
+      }
+    }
+    return done;
+  }
+  async function autoloadCovers(keys) {
+    const out = {};
+    if (!P.Filesystem) return out;
+    const list = (keys || []).filter((k) => /^[0-9a-f]{16}$/.test(k));
+    // a dozen at a time (one after another made starting the app about a second slower with 300 covers)
+    for (let i = 0; i < list.length; i += 12) {
+      await Promise.all(list.slice(i, i + 12).map(async (key) => {
+        try {
+          const r = await P.Filesystem.readFile({ path: `${AUTO_COVERS}/${key}.jpg`, directory: 'DATA' });
+          if (r && typeof r.data === 'string' && r.data) out[key] = r.data;
+        } catch (e) {
+          // gone: that song shows no cover of its own
+        }
+      }));
+    }
+    return out;
+  }
+  // cover files no song uses any more
+  async function tidyAutosaveCovers(keep) {
+    if (!P.Filesystem) return;
+    const want = keep instanceof Set ? keep : new Set(keep || []);
+    let files = [];
+    try {
+      files = (await P.Filesystem.readdir({ path: AUTO_COVERS, directory: 'DATA' })).files || [];
+    } catch (e) {
+      return;
+    }
+    for (const f of files) {
+      const name = typeof f === 'string' ? f : f.name;
+      const m = /^([0-9a-f]{16})\.jpg$/.exec(name || '');
+      if (m && !want.has(m[1])) await P.Filesystem.deleteFile({ path: `${AUTO_COVERS}/${name}`, directory: 'DATA' }).catch(() => {});
+    }
+  }
+  // Where you were in the app (the open box, tab, searches, scrolling), put back if Android closes the app while
+  // it's in the background. A file, as the browser's own storage can lose its last writes when Android closes the app.
+  const UI_FILE = 'where-you-were.json';
+  async function keepUi(text) {
+    if (!P.Filesystem) {
+      localStorage.setItem('lmmh-ui', String(text));
+      return;
+    }
+    await P.Filesystem.writeFile({ path: UI_FILE, data: String(text), directory: 'DATA', encoding: 'utf8', recursive: true });
+  }
+  async function readUi() {
+    if (!P.Filesystem) return localStorage.getItem('lmmh-ui') || '';
+    try {
+      const r = await P.Filesystem.readFile({ path: UI_FILE, directory: 'DATA', encoding: 'utf8' });
+      return (r && r.data) ? String(r.data) : '';
+    } catch (e) {
+      return '';
+    }
+  }
   async function autoload() {
     if (!P.Filesystem) return '';
     for (const f of [AUTO_FILE, `${AUTO_FILE}.saving`]) {
@@ -1708,6 +1776,11 @@
     thumbGet,
     thumbPut,
     autosave,
+    autosaveCovers,
+    keepUi,
+    readUi,
+    autoloadCovers,
+    tidyAutosaveCovers,
     autoload,
     saveProgress,
     pickClip,
