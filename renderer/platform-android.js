@@ -430,6 +430,82 @@
     return uri;
   }
 
+  // Text files written and read a piece at a time (0.9.0). Everything this page hands the phone goes through one
+  // bridge as a single message; a save of a long list with every cover in it was one message of 17 MB or more, and
+  // reading a big file back came the same way. Pieces of half a megabyte keep the page's memory low.
+  const TEXT_STEP = 512 * 1024;
+  async function writeTextPieces(directory, path, pieces) {
+    let buf = '';
+    let started = false;
+    let uri = '';
+    const flush = async () => {
+      const data = buf;
+      buf = '';
+      if (!started) {
+        started = true;
+        uri = (await P.Filesystem.writeFile({ path, data, directory, encoding: 'utf8', recursive: true })).uri;
+      } else if (data) {
+        await P.Filesystem.appendFile({ path, data, directory, encoding: 'utf8' });
+      }
+    };
+    for (const piece of pieces) {
+      const str = String(piece);
+      for (let i = 0; i < str.length;) {
+        let j = Math.min(str.length, i + TEXT_STEP - buf.length);
+        // never split a character that takes two code units (an emoji in a song title)
+        if (j < str.length && j > i) {
+          const c = str.charCodeAt(j - 1);
+          if (c >= 0xd800 && c <= 0xdbff) j--;
+        }
+        if (j <= i) j = Math.min(str.length, i + 2);
+        buf += str.slice(i, j);
+        i = j;
+        if (buf.length >= TEXT_STEP - 1) await flush();
+      }
+    }
+    if (buf || !started) await flush();
+    return uri;
+  }
+  async function readTextFile(directory, path) {
+    let size = -1;
+    try {
+      size = Number((await P.Filesystem.stat({ path, directory })).size);
+    } catch (e) {
+      size = -1;
+    }
+    if (!(size > TEXT_STEP)) return String((await P.Filesystem.readFile({ path, directory, encoding: 'utf8' })).data || '');
+    const bytes = new Uint8Array(size);
+    const STEP = 768 * 1024;   // a multiple of 3, so each piece is whole base64
+    for (let off = 0; off < size; off += STEP) {
+      const part = await readBytes(directory, path, off, Math.min(STEP, size - off));
+      bytes.set(part, off);
+    }
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+  // A finished file takes the old one's place without a moment when neither is whole: the old one is kept as
+  // "<name>.old" until the new one is in place (the app puts an .old file back at start if it was cut off there).
+  async function swapIn(directory, tmp, final) {
+    const old = `${final}.old`;
+    let had = false;
+    try {
+      await P.Filesystem.stat({ path: final, directory });
+      had = true;
+    } catch (e) {
+      had = false;
+    }
+    if (had) {
+      await P.Filesystem.deleteFile({ path: old, directory }).catch(() => {});
+      await P.Filesystem.rename({ from: final, to: old, directory, toDirectory: directory });
+    }
+    try {
+      await P.Filesystem.rename({ from: tmp, to: final, directory, toDirectory: directory });
+    } catch (e) {
+      if (had) await P.Filesystem.rename({ from: old, to: final, directory, toDirectory: directory }).catch(() => {});
+      throw e;
+    }
+    if (had) await P.Filesystem.deleteFile({ path: old, directory }).catch(() => {});
+  }
+
   // ---------- big file work done by the app itself, not this page (0.7.5) ----------
   // Android slows this page right down, or stops it, while the screen is off or another app is in front, and
   // everything the page writes has to pass through as text. So saving a pack, and copying songs out of a pack,
@@ -1126,7 +1202,7 @@
 
   // At start-up: copies nothing uses, a pack shared from the app's cache last time, a save that was cut short.
   async function tidyUp() {
-    if (packWriting) return;
+    if (packWriting || progressWriting) return;
     if (hasNative('tidyPacks')) await BW.tidyPacks({ directory: 'DOCUMENTS', path: KEEP_DIR }).catch(() => {});
     await finishCutShortSave();
     await pruneKept();
@@ -1554,7 +1630,7 @@
     if (visCache) return visCache;
     let text = '';
     try {
-      if (P.Filesystem) text = String((await P.Filesystem.readFile({ path: VIS_FILE, directory: 'DATA', encoding: 'utf8' })).data || '');
+      if (P.Filesystem) text = await readTextFile('DATA', VIS_FILE).catch(() => readTextFile('DATA', `${VIS_FILE}.old`));
       else text = localStorage.getItem('lmmh-visuals') || '';
     } catch (e) {
       text = '';   // none yet
@@ -1577,7 +1653,7 @@
     if (newCache) return newCache;
     let txt = '';
     try {
-      if (P.Filesystem) txt = String((await P.Filesystem.readFile({ path: NEW_FILE, directory: 'DATA', encoding: 'utf8' })).data || '');
+      if (P.Filesystem) txt = await readTextFile('DATA', NEW_FILE);
       else txt = localStorage.getItem('lmmh-imported-visuals') || '';
     } catch (e) {
       txt = '';
@@ -1599,7 +1675,7 @@
   const AUTO_FILE = 'autosave.lmmhelper';
   async function autosave(text) {
     if (!P.Filesystem) return false;
-    await P.Filesystem.writeFile({ path: `${AUTO_FILE}.saving`, data: String(text), directory: 'DATA', encoding: 'utf8', recursive: true });
+    await writeTextPieces('DATA', `${AUTO_FILE}.saving`, [String(text)]);
     await P.Filesystem.deleteFile({ path: AUTO_FILE, directory: 'DATA' }).catch(() => {});
     await P.Filesystem.rename({ from: `${AUTO_FILE}.saving`, to: AUTO_FILE, directory: 'DATA', toDirectory: 'DATA' });
     return true;
@@ -1705,8 +1781,8 @@
     if (!P.Filesystem) return '';
     for (const f of [AUTO_FILE, `${AUTO_FILE}.saving`]) {
       try {
-        const r = await P.Filesystem.readFile({ path: f, directory: 'DATA', encoding: 'utf8' });
-        if (r && r.data) return String(r.data);
+        const text = await readTextFile('DATA', f);
+        if (text) return text;
       } catch (e) {
         // not there
       }
@@ -1716,24 +1792,38 @@
 
   // Save progress: the session as it is, saved in Documents/LMM Playlist Helper without packing any songs (they
   // stay in the app, so they keep playing). Open session opens it again. It carries the visuals imported here too.
+  let progressWriting = false;
   async function saveProgress(session) {
-    const text = S.serialize({ ...session, newShaders: await newShadersForPack().catch(() => []) });
+    // written a piece at a time (every cover on its own), never as one huge text: one text of 17 MB or more for a long
+    // list with covers went through the phone's bridge in one go, and the page could run out of memory and close
+    const fresh = await newShadersForPack().catch(() => []);
+    const pieces = () => S.serializePieces({ ...session, newShaders: fresh });
     const name = `${N.safeName(session.name || 'mixtape', 60)} (progress).lmmhelper`;
     const rel = `${KEEP_DIR}/${name}`;
+    progressWriting = true;
     try {
-      const perm = await P.Filesystem.checkPermissions().catch(() => null);
-      if (perm && perm.publicStorage && perm.publicStorage !== 'granted') {
-        const asked = await P.Filesystem.requestPermissions().catch(() => null);
-        if (!asked || asked.publicStorage !== 'granted') throw new Error('no storage permission');
+      try {
+        const perm = await P.Filesystem.checkPermissions().catch(() => null);
+        if (perm && perm.publicStorage && perm.publicStorage !== 'granted') {
+          const asked = await P.Filesystem.requestPermissions().catch(() => null);
+          if (!asked || asked.publicStorage !== 'granted') throw new Error('no storage permission');
+        }
+        // written under another name first, then put in the old one's place: a save cut short (the app closed, the
+        // phone out of space) leaves the last saved progress as it was
+        await writeTextPieces('DOCUMENTS', `${rel}.saving`, pieces());
+        await swapIn('DOCUMENTS', `${rel}.saving`, rel);
+        // (an empty add to the finished file has the phone list it again, so a computer on a cable sees it at once)
+        await P.Filesystem.appendFile({ path: rel, data: '', directory: 'DOCUMENTS', encoding: 'utf8' }).catch(() => {});
+        return `Documents/${rel}`;
+      } catch (e) {
+        await P.Filesystem.deleteFile({ path: `${rel}.saving`, directory: 'DOCUMENTS' }).catch(() => {});
+        // the phone won't let the app write in Documents: the auto save still keeps it in the app, and it's offered to share
+        const uri = await writeTextPieces('CACHE', name, pieces());
+        if (P.Share) await P.Share.share({ title: name, files: [uri] }).catch(() => {});
+        return `${name} (kept in the app; this phone wouldn't let it into Documents, so it was offered to share)`;
       }
-      await P.Filesystem.writeFile({ path: rel, data: text, directory: 'DOCUMENTS', encoding: 'utf8', recursive: true });
-      return `Documents/${rel}`;
-    } catch (e) {
-      // the phone won't let the app write in Documents: it's still kept in the app (auto save) and offered to share
-      await autosave(text).catch(() => false);
-      const f = await P.Filesystem.writeFile({ path: name, data: text, directory: 'CACHE', encoding: 'utf8' });
-      if (P.Share) await P.Share.share({ title: name, files: [f.uri] }).catch(() => {});
-      return `${name} (kept in the app; this phone wouldn't let it into Documents, so it was offered to share)`;
+    } finally {
+      progressWriting = false;
     }
   }
 
@@ -1840,8 +1930,10 @@
     }
     const next = { shaders: [...byId.values()], media: { ...have.media, ...got.media } };
     const out = V.makeBackup(next.shaders, next.media);
-    if (P.Filesystem) await P.Filesystem.writeFile({ path: VIS_FILE, data: out, directory: 'DATA', encoding: 'utf8', recursive: true });
-    else localStorage.setItem('lmmh-visuals', out);
+    if (P.Filesystem) {
+      await writeTextPieces('DATA', `${VIS_FILE}.saving`, [out]);
+      await swapIn('DATA', `${VIS_FILE}.saving`, VIS_FILE);
+    } else localStorage.setItem('lmmh-visuals', out);
     visCache = next;
     return { added, total: next.shaders.length };
   }

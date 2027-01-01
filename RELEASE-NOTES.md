@@ -1,3 +1,21 @@
+## Lazy Mixtape Maker Playlist Helper 0.9.0
+
+**The phone app closing while saving (Android offering to uninstall Android System WebView updates)**
+
+- The phone app's own part that talks to Android wrote every step it took, with everything it carried, into the
+  page's log, and the log kept it. So every **Save progress** left its whole saved text (17 MB for a 304-song mix
+  with covers) in the app's memory for as long as the app was open: 24 MB became 127 MB after six saves in a test.
+  When the page ran out, it closed, which took the app with it and made Android blame the WebView. That log is now
+  off. It also grew a little with every pack saved and every cover written.
+- **Save progress** is written a piece at a time (half a megabyte each, a cover never split) instead of as one huge
+  text, under another name first. The last saved progress stays whole until the new one is complete, so a save cut
+  short (the app closed, the phone out of space) can't damage it; the leftover piece is cleared on the next start.
+  Nothing else about the file changes, except it's written without spacing (opens the same on both apps).
+- The phone's visuals list and the auto save are read in pieces too, and the visuals list is written that way.
+- If the phone's web view does close anyway, the app now starts its screen again by itself instead of closing, and
+  carries on from the auto save and where you were (the open song info box with its unsaved changes). If it closes
+  more than three times in a minute, the app closes rather than keep trying.
+
 ## Lazy Mixtape Maker Playlist Helper 0.8.9
 
 - A long message in the song info box's video area (a long file name, or the player's reason a video can't

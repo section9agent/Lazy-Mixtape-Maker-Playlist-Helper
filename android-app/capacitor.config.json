@@ -14,5 +14,6 @@
       "style": "DARK",
       "initialViewportFitValueHint": "cover"
     }
-  }
+  },
+  "loggingBehavior": "none"
 }

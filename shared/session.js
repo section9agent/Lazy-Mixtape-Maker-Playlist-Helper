@@ -250,6 +250,50 @@
     return JSON.stringify(s, null, 2);
   }
 
+  // The same session as serialize, as a list of pieces of text to write one after another (without the spacing).
+  // Each cover picture and each visual is a piece of its own, so a long list with every cover in it never has to be
+  // one huge text: the phone writes it a piece at a time (one huge text through the phone's bridge could take the
+  // app's page down). No piece is bigger than the biggest single cover or visual.
+  function serializePieces(session) {
+    const s = create(session.name, session.tracks, session.settings, session.app, session.project, session.covers, session.shaders);
+    const fresh = cleanNewShaders(session.newShaders);
+    if (fresh.length) s.newShaders = fresh;
+    s.created = session.created || s.created;
+    s.saved = new Date().toISOString();
+    const big = Object.keys(s).filter((k) => ['covers', 'shaders', 'newShaders'].includes(k) && s[k] && typeof s[k] === 'object');
+    const mark = `\u0000lmmh-${Math.random().toString(36).slice(2)}-`;
+    const shell = {};
+    for (const [k, v] of Object.entries(s)) shell[k] = big.includes(k) ? mark + k : v;
+    const head = JSON.stringify(shell);
+    // made one piece at a time as they're written (all of them at once would be the one huge text again)
+    return (function* pieces() {
+      let rest = head;
+      for (const k of big) {
+        const m = JSON.stringify(mark + k);
+        const at = rest.indexOf(m);
+        yield rest.slice(0, at);
+        rest = rest.slice(at + m.length);
+        const v = s[k];
+        if (Array.isArray(v)) {
+          yield '[';
+          for (let i = 0; i < v.length; i++) yield (i ? ',' : '') + (JSON.stringify(v[i]) ?? 'null');
+          yield ']';
+        } else {
+          yield '{';
+          let first = true;
+          for (const [kk, vv] of Object.entries(v)) {
+            const j = JSON.stringify(vv);
+            if (j === undefined) continue;
+            yield (first ? '' : ',') + JSON.stringify(kk) + ':' + j;
+            first = false;
+          }
+          yield '}';
+        }
+      }
+      yield rest;
+    }());
+  }
+
   function parse(text) {
     let doc;
     try {
@@ -271,5 +315,5 @@
     return s;
   }
 
-  return { FORMAT, VERSION, EXT, SOURCES, DEFAULT_SETTINGS, COVER_KEY, newId, cleanTrack, cleanProject, hasInfo, cleanCovers, cleanClip, cleanShaders, cleanNewShaders, create, serialize, parse };
+  return { FORMAT, VERSION, EXT, SOURCES, DEFAULT_SETTINGS, COVER_KEY, newId, cleanTrack, cleanProject, hasInfo, cleanCovers, cleanClip, cleanShaders, cleanNewShaders, create, serialize, serializePieces, parse };
 });
