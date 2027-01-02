@@ -17,18 +17,36 @@ import java.util.zip.CRC32;
 final class PackFiles {
     private PackFiles() {}
 
-    // Where a part of the pack comes from: a range of a file on the phone.
-    static final class Entry {
-        final String name;
+    // A range of a file on the phone.
+    static final class Seg {
         final File file;
         final long offset;
         final long length;
 
-        Entry(String name, File file, long offset, long length) {
-            this.name = name;
+        Seg(File file, long offset, long length) {
             this.file = file;
             this.offset = offset;
             this.length = length;
+        }
+    }
+
+    // Where an entry of the pack comes from: a range of a file on the phone, or several one after another (a song
+    // that sits in pieces in the parts of a pack saved earlier, 0.9.1).
+    static final class Entry {
+        final String name;
+        final List<Seg> segs;
+        final long length;
+
+        Entry(String name, File file, long offset, long length) {
+            this(name, java.util.Collections.singletonList(new Seg(file, offset, length)));
+        }
+
+        Entry(String name, List<Seg> segs) {
+            this.name = name;
+            this.segs = segs;
+            long n = 0;
+            for (Seg g : segs) n += g.length;
+            this.length = n;
         }
     }
 
@@ -82,7 +100,7 @@ final class PackFiles {
                 byte[] name = e.name.getBytes(StandardCharsets.UTF_8);
                 names[i] = name;
                 if (offset + 30 + name.length + e.length > LIMIT) {
-                    throw new IOException("These songs add up to more than 4 GB, which is too big for one pack. Send the mix in two parts, or leave the biggest songs out.");
+                    throw new IOException("This part of the pack came out over 4 GB, which one zip file can't hold");
                 }
                 byte[] h = new byte[30 + name.length];
                 le32(h, 0, 0x04034b50L);
@@ -99,22 +117,24 @@ final class PackFiles {
                 System.arraycopy(name, 0, h, 30, name.length);
                 f.write(h);
                 CRC32 crc = new CRC32();
-                long left = e.length;
-                try (FileInputStream in = new FileInputStream(e.file)) {
-                    in.getChannel().position(e.offset);
-                    while (left > 0) {
-                        int n = in.read(buf, 0, (int) Math.min(buf.length, left));
-                        if (n < 0) throw new IOException("ended early");
-                        crc.update(buf, 0, n);
-                        f.write(buf, 0, n);
-                        left -= n;
-                        done += n;
-                        if (p != null && !p.at(done, total)) throw new Stopped();
+                for (Seg g : e.segs) {
+                    long left = g.length;
+                    try (FileInputStream in = new FileInputStream(g.file)) {
+                        in.getChannel().position(g.offset);
+                        while (left > 0) {
+                            int n = in.read(buf, 0, (int) Math.min(buf.length, left));
+                            if (n < 0) throw new IOException("ended early");
+                            crc.update(buf, 0, n);
+                            f.write(buf, 0, n);
+                            left -= n;
+                            done += n;
+                            if (p != null && !p.at(done, total)) throw new Stopped();
+                        }
+                    } catch (Stopped s) {
+                        throw s;
+                    } catch (IOException x) {
+                        throw new IOException("READ:" + e.name + ":" + x.getMessage());
                     }
-                } catch (Stopped s) {
-                    throw s;
-                } catch (IOException x) {
-                    throw new IOException("READ:" + e.name + ":" + x.getMessage());
                 }
                 crcs[i] = crc.getValue();
                 offsets[i] = offset;
@@ -190,6 +210,106 @@ final class PackFiles {
             throw new IOException("Couldn't put the new pack in place");
         }
         aside.delete();
+    }
+
+    // Puts several finished files (the parts of a pack, each written as "<part>.saving") in place of the old ones as
+    // one step that survives the app being closed part way: a note of what goes where is written first, and tidy()
+    // finishes the job on the next start if it was cut short. Until the note exists, the old parts are untouched.
+    static void commitAll(File note, List<File[]> moves) throws IOException {
+        StringBuilder b = new StringBuilder();
+        for (File[] m : moves) b.append(m[0].getPath()).append('\t').append(m[1].getPath()).append('\n');
+        File tmp = new File(note.getPath() + ".tmp");
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+            out.write(b.toString().getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
+        }
+        if (!tmp.renameTo(note)) {
+            tmp.delete();
+            throw new IOException("Couldn't start putting the pack's parts in place");
+        }
+        rollForward(note);
+    }
+
+    // Finishes what a commitAll note says: each fresh file takes its target's place (the old one moved aside first),
+    // then the old ones go. Safe to run again after being cut off at any point.
+    static void rollForward(File note) throws IOException {
+        List<File[]> moves = new java.util.ArrayList<>();
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(new FileInputStream(note), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                int at = line.indexOf('\t');
+                if (at > 0) moves.add(new File[] {new File(line.substring(0, at)), new File(line.substring(at + 1))});
+            }
+        }
+        for (File[] m : moves) {
+            File fresh = m[0];
+            File target = m[1];
+            if (!fresh.exists()) continue;   // already in place
+            File aside = new File(target.getPath() + ".old");
+            if (target.exists()) {
+                aside.delete();
+                if (!target.renameTo(aside)) throw new IOException("Couldn't move the old " + target.getName() + " aside");
+            }
+            if (!fresh.renameTo(target)) {
+                aside.renameTo(target);
+                throw new IOException("Couldn't put " + target.getName() + " in place");
+            }
+        }
+        for (File[] m : moves) new File(m[1].getPath() + ".old").delete();
+        note.delete();
+    }
+
+    // Copies ranges of files, one after another, into one file (first under a ".part" name).
+    static long join(List<InputStreamSource> from, File to, Progress p, long[] done, long total) throws IOException {
+        File dir = to.getParentFile();
+        if (dir != null && !dir.isDirectory()) dir.mkdirs();
+        File part = new File(to.getPath() + ".part");
+        byte[] buf = new byte[BUF];
+        long n = 0;
+        try (OutputStream out = new java.io.FileOutputStream(part)) {
+            for (InputStreamSource s : from) {
+                try (InputStream in = s.open()) {
+                    long left = s.length();
+                    while (left > 0) {
+                        int r = in.read(buf, 0, (int) Math.min(buf.length, left));
+                        if (r < 0) throw new IOException("The file ended early");
+                        out.write(buf, 0, r);
+                        n += r;
+                        left -= r;
+                        done[0] += r;
+                        if (p != null && !p.at(done[0], total)) throw new Stopped();
+                    }
+                }
+            }
+        } catch (IOException e) {
+            part.delete();
+            throw e;
+        }
+        to.delete();
+        if (!part.renameTo(to)) {
+            part.delete();
+            throw new IOException("Couldn't finish the copy");
+        }
+        return n;
+    }
+
+    // A range of something to read: opened positioned at its start.
+    interface InputStreamSource {
+        InputStream open() throws IOException;
+        long length();
+    }
+
+    static InputStreamSource fileRange(File f, long offset, long length) {
+        return new InputStreamSource() {
+            public InputStream open() throws IOException {
+                FileInputStream in = new FileInputStream(f);
+                in.getChannel().position(offset);
+                return in;
+            }
+            public long length() {
+                return length;
+            }
+        };
     }
 
     // Copies one stream to a file (first under a ".part" name, so a copy cut short never looks finished).

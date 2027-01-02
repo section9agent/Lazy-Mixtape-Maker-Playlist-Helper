@@ -12,6 +12,13 @@
 //   covers/<key>.jpg         the cover pictures you chose in "Song info" (also kept inside the session itself;
 //                            these files are a second copy you can look at, and fill in if the session lacks one)
 //
+// A pack too big for one zip file (a plain zip, and a FAT32 memory card or USB stick, top out at 4 GB) comes in
+// parts (0.9.1): "Mix.lmmpack", "Mix.part2.lmmpack", "Mix.part3.lmmpack"… Each part is an ordinary zip of its own
+// under 4 GB, starting with pack-parts.json (which pack it belongs to, which part it is, how many there are); the
+// session is in part 1. A file too big to fit in one part (a long concert video, say) goes in pieces, each an
+// entry of its own named "<entry>.piece001of003" and so on, in one part or spread over the next ones. A pack small
+// enough for one file is exactly as before, with no pack-parts.json, so older versions still open it.
+//
 // This file builds the zip in the Android app (from the File objects the person picked) and has the
 // small helpers both sides share. The desktop unpacks it with main/songpack.js.
 (function (root, factory) {
@@ -77,7 +84,14 @@
     doc.covers = have;
     return JSON.stringify(doc);
   }
-  const LIMIT = 0xfffff000;   // a plain zip tops out just under 4 GB; packs that big are refused with a clear message
+  const LIMIT = 0xfffff000;   // a plain zip tops out just under 4 GB
+  // The most one part of a pack may be, as a whole file: under 4 GB, so a plain zip (no zip64) can describe it and a
+  // FAT32 memory card or USB stick can hold it.
+  const PART_MAX = 0xffff0000;
+  const PARTS_ENTRY = 'pack-parts.json';
+  const PARTS_PAD = 512;   // its text is padded to this size, so a part's layout is known before it's written
+  const PART_FILE = /^(.*)\.part(\d{1,3})\.lmmpack$/i;
+  const PIECE = /^(.+)\.piece(\d{3})of(\d{3})$/;
 
   // ---------- CRC-32 (the checksum zip files use) ----------
   const TABLE = (() => {
@@ -165,7 +179,7 @@
         if (onProgress) onProgress(done, total);
       });
       if (offset + 30 + name.length + size > LIMIT) {
-        throw new Error('These songs add up to more than 4 GB, which is too big for one pack. Send the mix in two parts, or leave the biggest songs out.');
+        throw new Error('This part of the pack came out over 4 GB, which one zip file can\'t hold');
       }
       const h = u8(30 + name.length);
       const v = new DataView(h.buffer);
@@ -243,6 +257,219 @@
     };
   }
 
+  // ---------- packs in parts (0.9.1) ----------
+  const pad3 = (n) => String(n).padStart(3, '0');
+  const pieceName = (name, i, n) => `${name}.piece${pad3(i)}of${pad3(n)}`;
+  // The file name of part k (from 1) of a pack saved as "<base>.lmmpack".
+  function partFileName(base, k) {
+    return k === 1 ? `${base}${EXT}` : `${base}.part${k}${EXT}`;
+  }
+  // "<base>.lmmpack" or "<base>.partN.lmmpack" -> { base, part } (part 0: the name says nothing).
+  function partOfName(file) {
+    const n = String(file || '').split(/[\\/]/).pop();
+    const m = PART_FILE.exec(n);
+    if (m) return { base: m[1], part: Number(m[2]) };
+    return { base: n.replace(/\.(lmmpack|zip)$/i, ''), part: 0 };
+  }
+  function newPackId() {
+    const b = new Uint8Array(8);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(b);
+    else for (let i = 0; i < 8; i++) b[i] = Math.floor(Math.random() * 256);
+    return [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  }
+  function partsText(id, part, parts, base, made) {
+    const t = JSON.stringify({ lmmpack_parts: 1, id, part, parts, base, made });
+    const bytes = new TextEncoder().encode(t);
+    if (bytes.length > PARTS_PAD) throw new Error('The name of the mix is too long for a pack in parts');
+    return t + ' '.repeat(PARTS_PAD - bytes.length);
+  }
+  // What pack-parts.json says, or null if it isn't one.
+  function readPartsText(text) {
+    try {
+      const d = JSON.parse(String(text));
+      if (!d || d.lmmpack_parts !== 1 || !/^[0-9a-f]{16}$/.test(String(d.id)) || !(d.part >= 1) || !(d.parts >= d.part) || d.parts > 999) return null;
+      return { id: d.id, part: Math.floor(d.part), parts: Math.floor(d.parts), base: String(d.base || ''), made: String(d.made || '') };
+    } catch (e) {
+      return null;
+    }
+  }
+  // A piece of a file: bytes a..b of a Blob or a lazy source.
+  function sliceOf(src, a, b) {
+    if (!src.lazy) return src.slice(a, b);
+    const out = { lazy: true, size: b - a, type: src.type || '', name: src.name || '', read: (x, y) => src.read(a + x, a + Math.min(y, b - a)) };
+    if (src.where) out.where = src.where.spans ? { spans: cutSpans(src.where.spans, a, b) } : { ...src.where, offset: (src.where.offset || 0) + a };
+    return out;
+  }
+  // Bytes a..b of a file that lies in several places one after another ([{ directory, path, offset, length }]).
+  function cutSpans(spans, a, b) {
+    const out = [];
+    let at = 0;
+    for (const s of spans) {
+      const from = Math.max(a, at);
+      const to = Math.min(b, at + s.length);
+      if (to > from) out.push({ ...s, offset: s.offset + (from - at), length: to - from });
+      at += s.length;
+    }
+    return out;
+  }
+  const utf8Len = (t) => new TextEncoder().encode(t).length;
+  const entryCost = (nameLen, size) => 30 + nameLen + size + 46 + nameLen;
+
+  // Shares the pack's entries out between parts, each under `max` bytes as a whole file. One part if they fit (laid
+  // out exactly as a one-file pack always was); otherwise every part starts with pack-parts.json, and a file too big
+  // for what's left of a part goes in pieces. Returns { parts: [{ entries, size, time, date }], id, places } where
+  // places is entry name -> { part, start, size } (part counted from 0), or { size, spans: [{ part, start, size }] }
+  // for a file in pieces.
+  function layoutParts(entries, { max = PART_MAX, base = 'mixtape', id = '', minPiece } = {}) {
+    if (minPiece === undefined) minPiece = 64 * 1024 * 1024;
+    const all = entries.reduce((n, e) => n + entryCost(utf8Len(e.name), e.blob.size), 22);
+    if (all <= max) {
+      const at = new Map();
+      const plan = zipLayout(entries, at);
+      const places = new Map();
+      for (const [n, p] of at) places.set(n, { part: 0, start: p.start, size: p.size });
+      return { parts: [plan], id: '', places };
+    }
+    id = id || newPackId();
+    const made = new Date().toISOString();
+    const fixed = 22 + entryCost(utf8Len(PARTS_ENTRY), PARTS_PAD);
+    const parts = [];
+    let cur = null;
+    const open = () => {
+      cur = { list: [], used: fixed };
+      parts.push(cur);
+    };
+    open();
+    const pieces = new Map();   // entry name -> [{ part, name, from, to }]
+    for (const e of entries) {
+      const nl = utf8Len(e.name);
+      const c = entryCost(nl, e.blob.size);
+      if (cur.used + c <= max) {
+        cur.list.push({ ...e, of: e.name });
+        cur.used += c;
+        continue;
+      }
+      if (fixed + c <= max) {
+        open();
+        cur.list.push({ ...e, of: e.name });
+        cur.used += c;
+        continue;
+      }
+      // too big for any one part: in pieces, the first filling what's left of this part
+      const over = entryCost(nl + 14, 0);
+      const list = [];
+      let from = 0;
+      while (from < e.blob.size) {
+        let room = max - cur.used - over;
+        if (room <= 0 || (room < minPiece && room < e.blob.size - from)) {
+          open();
+          room = max - cur.used - over;
+        }
+        const to = Math.min(e.blob.size, from + room);
+        list.push({ part: parts.length - 1, from, to });
+        cur.list.push({ piece: list.length - 1, of: e.name, from, to, blob: e.blob, track: e.track, clip: e.clip });
+        cur.used += over + (to - from);
+        from = to;
+      }
+      pieces.set(e.name, list);
+    }
+    if (parts.length > 999) throw new Error('This pack would need more than 999 parts');
+    // now the pieces can be named (the number of pieces is known)
+    const out = [];
+    const places = new Map();
+    parts.forEach((p, k) => {
+      const manifest = partsText(id, k + 1, parts.length, base, made);
+      const list = [{ name: PARTS_ENTRY, blob: new Blob([manifest], { type: 'application/json' }) }];
+      for (const x of p.list) {
+        if (x.piece === undefined) list.push(x);
+        else {
+          const n = pieces.get(x.of).length;
+          // (the song it belongs to comes along, so a piece that can't be read names its song)
+          list.push({ name: pieceName(x.of, x.piece + 1, n), blob: sliceOf(x.blob, x.from, x.to), of: x.of, track: x.track, clip: x.clip });
+        }
+      }
+      const at = new Map();
+      const plan = zipLayout(list, at);
+      plan.part = k + 1;
+      plan.parts = parts.length;
+      if (plan.size > max) throw new Error('A part of the pack came out over 4 GB');
+      for (const x of list) {
+        if (!x.of) continue;
+        const where = at.get(x.name);
+        if (!pieces.has(x.of)) places.set(x.of, { part: k, start: where.start, size: where.size });
+        else {
+          const have = places.get(x.of) || { size: 0, spans: [] };
+          have.spans.push({ part: k, start: where.start, size: where.size });
+          have.size += where.size;
+          places.set(x.of, have);
+        }
+      }
+      out.push(plan);
+    });
+    return { parts: out, id, places };
+  }
+
+  // Puts a pack's parts back together: given each part's entries (each with at least { name, size }) and what its
+  // pack-parts.json said, in any order, returns { files: Map(entry name -> { size, pieces: [{ part, entry }] }) }
+  // with part counted from 1, or throws an error that names a part that's missing or from another pack.
+  // fileName(k) names part k for a message.
+  function joinParts(parts, fileName = (k) => `part ${k}`) {
+    const info = parts.map((p) => p.manifest);
+    const first = info.find(Boolean);
+    if (!first) {
+      // an ordinary one-file pack
+      const files = new Map();
+      for (const e of parts[0].entries) files.set(e.name, { size: e.size, pieces: [{ part: 1, entry: e }] });
+      return { files, parts: 1, id: '' };
+    }
+    const byPart = new Map();
+    parts.forEach((p) => {
+      const m = p.manifest;
+      if (!m || m.id !== first.id) {
+        const e = new Error(`${p.label || 'One of the files'} is from another pack (or isn't part of one), so it can't go with ${fileName(first.part)}.`);
+        e.plain = true;
+        throw e;
+      }
+      byPart.set(m.part, p);
+    });
+    const lost = [];
+    for (let k = 1; k <= first.parts; k++) if (!byPart.has(k)) lost.push(k);
+    if (lost.length) {
+      const e = new Error(`This pack comes in ${first.parts} parts, and ${lost.length === 1 ? 'part' : 'parts'} ${lost.join(', ')} (${lost.map(fileName).join(', ')}) ${lost.length === 1 ? "isn't" : "aren't"} here.`);
+      e.plain = true;
+      e.missingParts = lost;
+      throw e;
+    }
+    const files = new Map();
+    const split = new Map();
+    for (let k = 1; k <= first.parts; k++) {
+      for (const e of byPart.get(k).entries) {
+        if (e.name === PARTS_ENTRY) continue;
+        const m = PIECE.exec(e.name);
+        if (!m) {
+          files.set(e.name, { size: e.size, pieces: [{ part: k, entry: e }] });
+          continue;
+        }
+        const s = split.get(m[1]) || { n: Number(m[3]), got: [] };
+        s.got[Number(m[2]) - 1] = { part: k, entry: e };
+        split.set(m[1], s);
+      }
+    }
+    for (const [name, s] of split) {
+      const pieces = [];
+      for (let i = 0; i < s.n; i++) {
+        if (!s.got[i]) {
+          const e = new Error(`Piece ${i + 1} of ${s.n} of "${name.split('/').pop()}" isn't in any part of the pack. The parts may be from different saves of the pack.`);
+          e.plain = true;
+          throw e;
+        }
+        pieces.push(s.got[i]);
+      }
+      files.set(name, { size: pieces.reduce((n, x) => n + x.entry.size, 0), pieces });
+    }
+    return { files, parts: first.parts, id: first.id, base: first.base };
+  }
+
   // Puts the songs the phone still has into a pack. files: Map of key(track) -> File (or a lazy source).
   // Returns { blob, packed, missing, places }: missing are phone songs the phone has no file for; places is
   // key(track) -> { start, size }, where each song's bytes sit in the pack (the phone plays them from there later).
@@ -276,7 +503,7 @@
   // build: false leaves the zip unwritten and returns its plan instead (entries in order, each one's place, the
   // pack's size and the date stamp to use), so the phone app can have the file written outside the web page.
   // check(src): what reading a file to see it's still there means (default: read its start and end).
-  async function pack(session, files, Session, onProgress, { visuals = '', onCheck = null, labelReads = false, build = true, check = probe } = {}) {
+  async function pack(session, files, Session, onProgress, { visuals = '', onCheck = null, labelReads = false, build = true, check = probe, partMax = PART_MAX, partBase = '', minPiece } = {}) {
     const tracks = session.tracks.map((t) => ({ ...t, clip: t.clip ? { ...t.clip } : t.clip }));
     const entries = [];
     const missing = [];
@@ -341,17 +568,30 @@
     if (labelReads) for (const e of entries) if (e.track) e.blob = labelled(e.blob, e.track, e.clip);
     if (visuals) entries.push({ name: VISUALS_ENTRY, blob: new Blob([visuals], { type: 'application/json' }) });
     const text = Session.serialize({ ...session, tracks });
+    partBase = partBase || String(session.name || 'mixtape');
     entries.unshift(...coverEntries(Session.parse(text)));
     entries.unshift({ name: SESSION_ENTRY, blob: new Blob([text], { type: 'application/json' }) });
-    const at = new Map();
-    let blob = null;
-    let plan = null;
-    if (build) blob = await buildZip(entries, onProgress, at);
-    else plan = zipLayout(entries, at);
+    const lay = layoutParts(entries, { max: partMax, base: partBase, minPiece });
+    if (build) {
+      // each part as a Blob (or lazy source); progress counts every part's files together
+      const total = lay.parts.reduce((n, p) => n + p.entries.reduce((m, e) => m + e.blob.size, 0), 0);
+      let before = 0;
+      for (const p of lay.parts) {
+        const own = p.entries.reduce((m, e) => m + e.blob.size, 0);
+        p.blob = await buildZip(p.entries, onProgress ? (d) => onProgress(before + d, total) : null);
+        before += own;
+      }
+    }
     const places = new Map();
-    for (const t of tracks) if (t.packed && at.has(t.packed)) places.set(key(t), at.get(t.packed));
-    for (const t of tracks) if (t.clip && t.clip.packed && at.has(t.clip.packed)) places.set(clipKey(t), at.get(t.clip.packed));
-    return { blob, plan, packed: n, clips, missing, places, unreadable };
+    for (const t of tracks) if (t.packed && lay.places.has(t.packed)) places.set(key(t), lay.places.get(t.packed));
+    for (const t of tracks) if (t.clip && t.clip.packed && lay.places.has(t.clip.packed)) places.set(clipKey(t), lay.places.get(t.clip.packed));
+    const one = lay.parts.length === 1;
+    return {
+      parts: lay.parts, id: lay.id,
+      blob: one && build ? lay.parts[0].blob : null, plan: one && !build ? lay.parts[0] : null,
+      size: lay.parts.reduce((m, p) => m + (p.blob ? p.blob.size : p.size), 0),
+      packed: n, clips, missing, places, unreadable,
+    };
   }
 
   // Where buildZip would put each entry, without reading a byte: { entries, size, time, date }. places gets entry
@@ -365,7 +605,7 @@
       const name = enc.encode(e.name);
       const size = e.blob.size;
       if (offset + 30 + name.length + size > LIMIT) {
-        throw new Error('These songs add up to more than 4 GB, which is too big for one pack. Send the mix in two parts, or leave the biggest songs out.');
+        throw new Error('This part of the pack came out over 4 GB, which one zip file can\'t hold');
       }
       if (places) places.set(e.name, { start: offset + 30 + name.length, size });
       offset += 30 + name.length + size;
@@ -484,5 +724,5 @@
     return Math.max(1, Math.round(bytes / 1e3)) + ' KB';
   }
 
-  return { EXT, SESSION_ENTRY, SONG_DIR, CLIP_DIR, VISUALS_ENTRY, safeClipEntry, clipEntryName, clipKey, COVER_DIR, COVER_ENTRY, LIMIT, coverEntries, mergeCovers, b64ToBytes, bytesToB64, crcUpdate, crcOfBlob, bytesOf, lazyJoin, zipLayout, probe, entryName, safeSongEntry, buildZip, pack, readZip, unpackLazy, isZip, key, sizeText };
+  return { PART_MAX, PARTS_ENTRY, PARTS_PAD, PART_FILE, PIECE, pieceName, partFileName, partOfName, partsText, readPartsText, layoutParts, joinParts, sliceOf, cutSpans, newPackId, EXT, SESSION_ENTRY, SONG_DIR, CLIP_DIR, VISUALS_ENTRY, safeClipEntry, clipEntryName, clipKey, COVER_DIR, COVER_ENTRY, LIMIT, coverEntries, mergeCovers, b64ToBytes, bytesToB64, crcUpdate, crcOfBlob, bytesOf, lazyJoin, zipLayout, probe, entryName, safeSongEntry, buildZip, pack, readZip, unpackLazy, isZip, key, sizeText };
 });

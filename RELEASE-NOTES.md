@@ -1,3 +1,25 @@
+## Lazy Mixtape Maker Playlist Helper 0.9.1
+
+**Packs over 4 GB, in parts**
+
+- There's no size limit on a pack any more. A pack over 4 GB is saved in parts, each an ordinary zip file under 4 GB
+  (so a FAT32 memory card or USB stick takes it too): "Mix.lmmpack", "Mix.part2.lmmpack", "Mix.part3.lmmpack" and
+  so on, side by side. A song or video bigger than what's left in a part, even one over 4 GB by itself, is split
+  into pieces across the parts and put back together when the pack is opened. A pack under 4 GB is one file,
+  exactly as before, so older versions still open it.
+- **Computer:** Save pack writes every part, then puts them all in place together. Open any one of the parts (or
+  double-click it): the others are found in the same folder, by name, or by what they say they are if they were
+  renamed. It says before saving if the folder hasn't got the space.
+- **Phone:** Save pack saves every part in Documents/LMM Playlist Helper and shares them all at once. If the app is
+  closed part way, either the old parts or all of the new ones are there, never a mix of the two. Songs play
+  straight from whichever part they're in, and a video in pieces is joined into one file to play. It says before
+  saving if the phone hasn't got the space.
+- **Opening a pack in parts on the phone:** press Open session and pick all the parts together (touch and hold one,
+  then tap the others). For a pack this phone saved itself, picking part 1 is enough. If a part is missing, or one
+  picked is from another save of the pack, the message names it.
+- The computer app reads song files over 4 GB correctly when saving a pack (Node's own file reader got their size
+  wrong).
+
 ## Lazy Mixtape Maker Playlist Helper 0.9.0
 
 **The phone app closing while saving (Android offering to uninstall Android System WebView updates)**

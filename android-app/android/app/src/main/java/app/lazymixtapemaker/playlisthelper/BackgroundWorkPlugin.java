@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 // Lets the web part of the app say "I'm busy" (keep running in the background, with a progress notification),
@@ -164,6 +165,7 @@ public class BackgroundWorkPlugin extends Plugin {
     private void failed(PluginCall call, Exception e) {
         String m = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
         if (e instanceof PackFiles.Stopped) call.reject(m, "STOPPED");
+        else if (m.startsWith("NOSPACE:")) call.reject(m.substring(8), "NOSPACE");
         else if (m.contains("ENOSPC") || m.toLowerCase(java.util.Locale.US).contains("no space")) call.reject("The phone is out of space", "NOSPACE");
         else if (m.startsWith("READ:")) {
             // READ:<entry name>:<why>
@@ -194,14 +196,42 @@ public class BackgroundWorkPlugin extends Plugin {
                 List<PackFiles.Entry> entries = new ArrayList<>();
                 for (int i = 0; i < list.length(); i++) {
                     JSONObject e = list.getJSONObject(i);
-                    File f = fileOf(e.getString("directory"), e.getString("path"));
-                    entries.add(new PackFiles.Entry(e.getString("name"), f, e.getLong("offset"), e.getLong("length")));
+                    JSONArray segs = e.optJSONArray("segments");
+                    if (segs != null) {
+                        // a file that lies in pieces (in the parts of a pack saved earlier), read one piece after another
+                        List<PackFiles.Seg> parts = new ArrayList<>();
+                        for (int j = 0; j < segs.length(); j++) {
+                            JSONObject g = segs.getJSONObject(j);
+                            parts.add(new PackFiles.Seg(fileOf(g.getString("directory"), g.getString("path")), g.getLong("offset"), g.getLong("length")));
+                        }
+                        entries.add(new PackFiles.Entry(e.getString("name"), parts));
+                    } else {
+                        File f = fileOf(e.getString("directory"), e.getString("path"));
+                        entries.add(new PackFiles.Entry(e.getString("name"), f, e.getLong("offset"), e.getLong("length")));
+                    }
                 }
                 File target = fileOf(out.getString("directory"), out.getString("path"));
                 saving = new File(target.getPath() + ".saving");
+                // enough room for it (and the parts after it) before a byte is written
+                long need = call.getData().optLong("need", call.getData().optLong("size", -1L));
+                File folder = target.getParentFile();
+                if (folder != null && !folder.isDirectory()) folder.mkdirs();
+                long free = folder != null ? folder.getUsableSpace() : 0;
+                if (need > 0 && free > 0 && free < need + 16L * 1024 * 1024) {
+                    throw new IOException("NOSPACE:needs " + need + " bytes, " + free + " free");
+                }
                 long size = PackFiles.writeZip(saving, entries, call.getData().optInt("time", 0), call.getData().optInt("date", 0x21), progress("pack", call.getString("note")));
                 long expect = call.getData().optLong("size", -1L);
                 if (expect >= 0 && size != expect) throw new IOException("The pack came out a different size than planned (" + size + " instead of " + expect + ")");
+                if (call.getData().optBoolean("stage", false)) {
+                    // one part of a pack in parts: it stays "<path>.saving" until commitParts puts every part in place
+                    JSObject r = new JSObject();
+                    r.put("size", size);
+                    r.put("uri", Uri.fromFile(target).toString());
+                    saving = null;
+                    call.resolve(r);
+                    return;
+                }
                 PackFiles.replace(saving, target);
                 JSObject r = new JSObject();
                 r.put("size", size);
@@ -209,6 +239,81 @@ public class BackgroundWorkPlugin extends Plugin {
                 call.resolve(r);
             } catch (Exception e) {
                 if (saving != null) saving.delete();
+                failed(call, e);
+            }
+        });
+    }
+
+    // Puts the parts of a pack, each written as "<path>.saving" by writePack with stage, in place of the old ones:
+    // { directory, paths: [...] }. Cut short, it's finished on the next start (tidyPacks).
+    @PluginMethod
+    public void commitParts(PluginCall call) {
+        files.execute(() -> {
+            try {
+                String dir = call.getString("directory", "DOCUMENTS");
+                JSArray paths = call.getArray("paths");
+                List<File[]> moves = new ArrayList<>();
+                for (int i = 0; i < paths.length(); i++) {
+                    File target = fileOf(dir, paths.getString(i));
+                    File fresh = new File(target.getPath() + ".saving");
+                    if (!fresh.isFile()) throw new IOException("Part " + (i + 1) + " of the pack wasn't written");
+                    moves.add(new File[] {fresh, target});
+                }
+                File first = fileOf(dir, paths.getString(0));
+                PackFiles.commitAll(new File(first.getPath() + ".commit"), moves);
+                call.resolve();
+            } catch (Exception e) {
+                failed(call, e);
+            }
+        });
+    }
+
+    // Copies ranges of files, one after another, into one file: items [{ uri } or { directory, path }, with offset
+    // and length], out { directory, path }. For a song or video that sits in pieces in a pack's parts. Answers { uri }.
+    @PluginMethod
+    public void joinParts(PluginCall call) {
+        stopFiles = false;
+        files.execute(() -> {
+            try {
+                JSArray list = call.getArray("items");
+                JSObject out = call.getObject("out");
+                ContentResolver cr = getContext().getContentResolver();
+                List<PackFiles.InputStreamSource> from = new ArrayList<>();
+                long total = 0;
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject it = list.getJSONObject(i);
+                    final long off = it.getLong("offset");
+                    final long len = it.getLong("length");
+                    total += len;
+                    if (it.has("uri")) {
+                        final Uri uri = Uri.parse(it.getString("uri"));
+                        from.add(new PackFiles.InputStreamSource() {
+                            public java.io.InputStream open() throws IOException {
+                                ParcelFileDescriptor pfd = cr.openFileDescriptor(uri, "r");
+                                if (pfd == null) throw new IOException("The phone wouldn't open the file");
+                                FileInputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pfd);
+                                try {
+                                    in.getChannel().position(off);
+                                } catch (Exception seekFailed) {
+                                    PackFiles.skipFully(in, off);
+                                }
+                                return in;
+                            }
+                            public long length() {
+                                return len;
+                            }
+                        });
+                    } else {
+                        from.add(PackFiles.fileRange(fileOf(it.getString("directory"), it.getString("path")), off, len));
+                    }
+                }
+                File to = fileOf(out.getString("directory"), out.getString("path"));
+                long[] done = {0};
+                PackFiles.join(from, to, progress("copy", call.getString("note")), done, total);
+                JSObject r = new JSObject();
+                r.put("uri", Uri.fromFile(to).toString());
+                call.resolve(r);
+            } catch (Exception e) {
                 failed(call, e);
             }
         });
@@ -324,13 +429,27 @@ public class BackgroundWorkPlugin extends Plugin {
             try {
                 File dir = fileOf(call.getString("directory", "DOCUMENTS"), call.getString("path", "LMM Playlist Helper"));
                 File[] all = dir.listFiles();
+                // first, parts of a pack that were being put in place when the app was closed: finished now
+                if (all != null) {
+                    for (File f : all) {
+                        if (f.getName().endsWith(".commit")) {
+                            try {
+                                PackFiles.rollForward(f);
+                                n++;
+                            } catch (Exception e) {
+                                // left for next time
+                            }
+                        }
+                    }
+                    all = dir.listFiles();
+                }
                 if (all != null) {
                     for (File f : all) {
                         String name = f.getName();
                         if (name.endsWith(".old")) {
                             File target = new File(dir, name.substring(0, name.length() - 4));
                             if (!target.exists() ? f.renameTo(target) : f.delete()) n++;
-                        } else if (name.endsWith(".saving") || name.endsWith(".part")) {
+                        } else if (name.endsWith(".saving") || name.endsWith(".part") || name.endsWith(".commit.tmp")) {
                             if (f.delete()) n++;
                         }
                     }

@@ -2955,7 +2955,11 @@
     markSaved();
     const all = state.tracks.length;
     const list = (a) => a.slice(0, 10).join('; ') + (a.length > 10 ? `; and ${a.length - 10} more` : '');
-    log(`Song pack saved: ${r.file} (${r.packed} of ${all} song file${all === 1 ? '' : 's'}, ${window.HelperSongPack.sizeText(r.size)}). Copy it to the phone and open it with "Open session".`, r.packed === all ? 'good' : '');
+    const nParts = (r.parts || []).length;
+    if (nParts > 1) {
+      log(`Song pack saved in ${nParts} parts, since it's over 4 GB (${r.packed} of ${all} song file${all === 1 ? '' : 's'}, ${window.HelperSongPack.sizeText(r.size)} in all): ${r.parts.map((f) => f.split(/[\\/]/).pop()).join(', ')}, in ${r.file.replace(/[\\/][^\\/]*$/, '')}. Copy all ${nParts} to the phone, then on the phone press "Open session" and pick all ${nParts} at once.`, r.packed === all ? 'good' : '');
+    } else log(`Song pack saved: ${r.file} (${r.packed} of ${all} song file${all === 1 ? '' : 's'}, ${window.HelperSongPack.sizeText(r.size)}). Copy it to the phone and open it with "Open session".`, r.packed === all ? 'good' : '');
+    if ((r.staleParts || []).length) log(`Removed ${r.staleParts.length} part${r.staleParts.length === 1 ? '' : 's'} left from an earlier, bigger save of this pack: ${r.staleParts.map((f) => f.split(/[\\/]/).pop()).join(', ')}.`);
     if (r.clips) log(`${r.clips} video clip${r.clips === 1 ? '' : 's'} picked for songs went in the pack too.`);
     if ((r.clipsMissing || []).length) log(`Video clip not found on this computer, so not in the pack: ${list(r.clipsMissing)}.`, 'err');
     if (r.downloaded) log(`${r.downloaded} YouTube song${r.downloaded === 1 ? ' was' : 's were'} downloaded for the pack.`);

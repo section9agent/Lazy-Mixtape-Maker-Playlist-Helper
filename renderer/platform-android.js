@@ -532,7 +532,12 @@
   // What the app's own code says went wrong, in words for the person.
   function nativeError(e, what) {
     const m = String((e && e.message) || e || '');
-    if (e && e.code === 'NOSPACE') return new Error(`The phone ran out of space while ${what}. Free some space, then try again.`);
+    if (e && e.code === 'NOSPACE') {
+      // (the app's own code says how much it needed and how much was free, when it checked before starting)
+      const need = /needs (\d+) bytes, (\d+) free/.exec(m);
+      if (need) return new Error(`There isn't enough space on the phone for ${what}: it needs ${Pack.sizeText(Number(need[1]))} and ${Pack.sizeText(Number(need[2]))} is free. Free some space, then try again. Nothing you saved before was changed.`);
+      return new Error(`The phone ran out of space while ${what}. Free some space, then try again.`);
+    }
     if (e && e.code === 'STOPPED') return new Error(`It stopped before ${what} was finished. Nothing you saved before was changed, so try again.`);
     return new Error(m.replace(/^READ:[^:]*:/, '') || `Something went wrong while ${what}`);
   }
@@ -834,6 +839,10 @@
     if (!k || !P.Filesystem) return null;
     const base = { lazy: true, size: k.size, type: k.type || '', name: k.name || '' };
     // (where: the file and the place in it, for the app's own code to read it directly)
+    if (k.spans) {
+      const spans = keptSpans(k);
+      return { ...base, where: { spans }, read: (a, b) => readSpans(spans, a, Math.min(b, k.size)) };
+    }
     if (k.pack) return { ...base, where: { directory: 'DOCUMENTS', path: k.pack, offset: k.start }, read: (a, b) => readBytes('DOCUMENTS', k.pack, k.start + a, Math.min(b, k.size) - a) };
     return { ...base, where: { directory: 'DATA', path: k.path, offset: 0 }, read: (a, b) => readBytes('DATA', k.path, a, Math.min(b, k.size) - a) };
   }
@@ -867,7 +876,11 @@
       const path = `${PLAY_DIR}/${String(key).replace(/[^\w.-]/g, '_').slice(0, 60)}${ext}`;
       let r;
       try {
-        r = await nativeJob('copyParts', { uri: packUri, items: [{ offset: k.start, length: k.size, directory: 'CACHE', path }], note: 'Getting the song ready to play' });
+        if (k.spans && hasNative('joinParts')) {
+          // in pieces, in several parts of the pack: joined into one playing file
+          const j = await nativeJob('joinParts', { items: keptSpans(k), out: { directory: 'CACHE', path }, note: 'Getting the song ready to play' });
+          r = { uris: [j.uri] };
+        } else r = await nativeJob('copyParts', { uri: packUri, items: [{ offset: k.start, length: k.size, directory: 'CACHE', path }], note: 'Getting the song ready to play' });
       } catch (e) {
         if (e && e.code === 'NOSPACE') throw new Error(`There isn't space on the phone to play this from its pack (it needs ${Pack.sizeText ? Pack.sizeText(k.size) : `${Math.round(k.size / 1e6)} MB`}). Free some space and try again.`);
         throw gone();
@@ -934,13 +947,16 @@
   }
 
   // After a pack is saved in Documents: its songs are played from it from now on, and their copies are deleted.
-  async function adoptPack(rel, packSize, places) {
+  // rels, sizes: the pack's file (or each of its parts) in Documents and its size.
+  async function adoptPack(rels, sizes, places) {
+    if (!Array.isArray(rels)) rels = [rels];
+    if (!Array.isArray(sizes)) sizes = [sizes];
     const idx = keptIndex();
     const drop = [];
     for (const [key, at] of places) {
       const was = idx[key];
       if (was && was.path) drop.push(was.path);
-      idx[key] = { pack: rel, packSize, start: at.start, size: at.size, name: (was && was.name) || '', type: (was && was.type) || '' };
+      idx[key] = keptFromPlace(at, rels, sizes, (was && was.name) || '', (was && was.type) || '');
       picked.delete(key);   // a picked file may be a slice of a pack that was just replaced
       const q = keepQueue.findIndex((x) => x.key === key);
       if (q >= 0) keepQueue.splice(q, 1);
@@ -948,6 +964,127 @@
     setKeptIndex(idx);
     for (const p of drop) await delCopy(p);
     return drop.length;
+  }
+
+  // ---------- packs in parts (0.9.1) ----------
+  // A pack over 4 GB comes in parts ("Mix.lmmpack", "Mix.part2.lmmpack"…, see shared/songpack.js). A song can sit in
+  // any part, and a file too big for one part sits in pieces in several: the app then notes each piece's place
+  // ("spans") and reads them one after another.
+  // A pack file in Documents/LMM Playlist Helper, read like a file Android's picker gave.
+  function docFile(rel, size, from = 0, to = size) {
+    const n = to - from;
+    return {
+      rel, name: rel.split('/').pop(), size: n, start: from,
+      slice(a = 0, b = n) {
+        const at = (v) => Math.min(n, Math.max(0, v < 0 ? n + v : v));
+        const aa = at(a);
+        return docFile(rel, size, from + aa, from + Math.max(aa, at(b)));
+      },
+      async bytes() {
+        return n ? readBytes('DOCUMENTS', rel, from, n) : new Uint8Array(0);
+      },
+      async arrayBuffer() {
+        return (await this.bytes()).buffer;
+      },
+      async text() {
+        return new TextDecoder('utf-8').decode(await this.bytes());
+      },
+    };
+  }
+  // A pack file's table of contents and what its pack-parts.json says (null for an ordinary one-file pack).
+  async function readPackPart(file) {
+    const entries = await Pack.readZip(file);
+    const m = entries.find((e) => e.name === Pack.PARTS_ENTRY);
+    let manifest = null;
+    if (m && m.size <= 64 * 1024) {
+      const b = new Uint8Array(await m.blob.arrayBuffer());
+      if (Pack.crcUpdate(0, b) === m.crc) manifest = Pack.readPartsText(new TextDecoder('utf-8').decode(b));
+    }
+    return { file, entries, manifest, label: file.name || 'a file' };
+  }
+  // Every part of the pack `first` belongs to: from the files picked with it, then the app's own packs in Documents,
+  // then packs opened before. Throws an error that names a part that's missing or from another pack.
+  async function packSet(first, others = []) {
+    const m = first.manifest;
+    if (!m || m.parts === 1) return { ...Pack.joinParts([first]), parts: [first] };
+    const base = Pack.partOfName(first.file.name).base || m.base;
+    const nameOf = (k) => Pack.partFileName(base, k);
+    const have = new Map([[m.part, first]]);
+    const strangers = [];
+    for (const o of others) {
+      if (o.manifest && o.manifest.id === m.id) {
+        if (!have.has(o.manifest.part)) have.set(o.manifest.part, o);
+      } else strangers.push(o);
+    }
+    const lost = () => { const l = []; for (let k = 1; k <= m.parts; k++) if (!have.has(k)) l.push(k); return l; };
+    // the app's own packs
+    if (lost().length && P.Filesystem) {
+      for (const k of lost()) {
+        for (const b of [...new Set([base, m.base])]) {
+          if (have.has(k)) break;
+          const rel = `${KEEP_DIR}/${Pack.partFileName(b, k)}`;
+          try {
+            const st = await P.Filesystem.stat({ path: rel, directory: 'DOCUMENTS' });
+            const info = await readPackPart(docFile(rel, Number(st.size)));
+            if (info.manifest && info.manifest.id === m.id && info.manifest.part === k) have.set(k, info);
+          } catch (e) { /* not there */ }
+        }
+      }
+    }
+    // packs opened before with Android's picker (if Android still lets the app read them)
+    if (lost().length && hasNative('readPart')) {
+      for (const o of await openedPacks()) {
+        if (!lost().length) break;
+        if (have.has(Pack.partOfName(o.name).part) || [...have.values()].some((x) => x.file.uri === o.uri)) continue;
+        try {
+          const info = await readPackPart(uriFile({ uri: o.uri, name: o.name, size: Number(o.size) }));
+          if (info.manifest && info.manifest.id === m.id && !have.has(info.manifest.part)) have.set(info.manifest.part, info);
+        } catch (e) { /* gone, or no longer readable */ }
+      }
+    }
+    const missing = lost();
+    if (missing.length) {
+      const e = new Error(`This pack comes in ${m.parts} parts, and ${missing.length === 1 ? 'part' : 'parts'} ${missing.join(', ')} (${missing.map(nameOf).join(', ')}) ${missing.length === 1 ? "wasn't" : "weren't"} picked.`
+        + (strangers.length ? ` ${strangers.map((x) => `${x.label} is from another pack (or another save of this one), so it doesn't go with it.`).join(' ')}` : '')
+        + ` Press "Open session" again and pick ${m.parts === 2 ? 'both parts' : `all ${m.parts} parts`} together: in the file picker, touch and hold one part, then tap the others.`);
+      e.plain = true;
+      e.missingParts = missing.map(nameOf);
+      throw e;
+    }
+    const parts = [...have.entries()].sort((a, b) => a[0] - b[0]).map(([, x]) => x);
+    return { ...Pack.joinParts(parts, nameOf), parts };
+  }
+  // Where a file sits in a pack in parts, as the app notes it: { part, start, size } or { size, spans }.
+  function placeOf(pf) {
+    if (pf.pieces.length === 1) return { part: pf.pieces[0].part - 1, start: pf.pieces[0].entry.start, size: pf.size };
+    return { size: pf.size, spans: pf.pieces.map((p) => ({ part: p.part - 1, start: p.entry.start, size: p.entry.size })) };
+  }
+  // The note for a song that plays from a saved pack (its part, or its pieces in several parts).
+  function keptFromPlace(at, rels, sizes, name, type) {
+    if (at.spans) {
+      const spans = at.spans.map((x) => ({ pack: rels[x.part], packSize: sizes[x.part], start: x.start, size: x.size }));
+      return { pack: spans[0].pack, packSize: spans[0].packSize, start: spans[0].start, size: at.size, spans, name: name || '', type: type || '' };
+    }
+    const k = at.part || 0;
+    return { pack: rels[k], packSize: sizes[k], start: at.start, size: at.size, name: name || '', type: type || '' };
+  }
+  // A kept song's places in the app's storage: [{ directory, path, offset, length }].
+  function keptSpans(k) {
+    if (k.spans) return k.spans.map((x) => ({ directory: 'DOCUMENTS', path: x.pack, offset: x.start, length: x.size }));
+    if (k.pack) return [{ directory: 'DOCUMENTS', path: k.pack, offset: k.start, length: k.size }];
+    return [{ directory: 'DATA', path: k.path, offset: 0, length: k.size }];
+  }
+  async function readSpans(spans, a, b) {
+    const parts = [];
+    for (const x of Pack.cutSpans(spans, a, b)) parts.push(await readBytes(x.directory, x.path, x.offset, x.length));
+    if (parts.length === 1) return parts[0];
+    const out = new Uint8Array(parts.reduce((n, x) => n + x.length, 0));
+    let at = 0;
+    for (const x of parts) {
+      out.set(x, at);
+      at += x.length;
+    }
+    return out;
   }
 
   // The app's own song list, once it has loaded it (see useList).
@@ -991,13 +1128,21 @@
       if (hv.getUint32(0, true) !== 0x04034b50) throw new Error('not a pack entry');
       return e.at + 30 + hv.getUint16(26, true) + hv.getUint16(28, true);
     };
+    // a part of a pack in parts says which (0.9.1); only its part 1 has the playlist
+    let manifest = null;
+    const me = entries.get(Pack.PARTS_ENTRY);
+    if (me && me.len <= 64 * 1024) {
+      const b = await read(await start(me), me.len);
+      if (Pack.crcUpdate(0, b) === me.crc) manifest = Pack.readPartsText(dec.decode(b));
+    }
     const sess = [...entries.keys()].find((n) => n === Pack.SESSION_ENTRY || /(^|\/)[^/]+\.lmmhelper$/i.test(n));
     const se = sess && entries.get(sess);
+    if (!se && manifest && manifest.part > 1) return { session: null, entries, start, prefix: '', manifest };
     if (!se || se.len > 64 * 1024 * 1024) return null;
     const bytes = await read(await start(se), se.len);
     if (Pack.crcUpdate(0, bytes) !== se.crc) return null;
     const prefix = sess.includes('/') ? sess.slice(0, sess.lastIndexOf('/') + 1) : '';
-    return { session: S.parse(dec.decode(bytes)), entries, start, prefix };
+    return { session: S.parse(dec.decode(bytes)), entries, start, prefix, manifest };
   }
 
   // What the last search for lost songs found, for the message when a song still can't play.
@@ -1046,14 +1191,41 @@
       ...opened.map((o) => ({ name: o.name, where: 'opened', size: Number(o.size), uri: o.uri, read: (at, n) => readUri(o, at, n) })),
     ];
     let found = 0;
+    const contents = new Map();   // src -> its table of contents (read once)
+    const contentsOf = async (src) => {
+      if (!contents.has(src)) contents.set(src, packContents(src.read, src.size).catch(() => null));
+      return contents.get(src);
+    };
     for (const src of sources) {
       if (!want.size) break;
       let c;
       try {
-        c = await packContents(src.read, src.size);
+        c = await contentsOf(src);
         if (!c) throw new Error("it isn't a whole song pack");
       } catch (e) {
         looked.push({ name: src.name, where: src.where, result: src.where === 'opened' ? `couldn't read it (${shortWhy(e)})` : `couldn't read it (${shortWhy(e)})` });
+        continue;
+      }
+      if (!c.session) {
+        looked.push({ name: src.name, where: src.where, result: `part ${c.manifest.part} of a pack (looked in with its part 1)` });
+        continue;
+      }
+      // a pack in parts: the others are found among the packs here by what they say they are
+      const parts = [{ src, c }];
+      if (c.manifest && c.manifest.parts > 1) {
+        for (const other of sources) {
+          if (other === src || parts.length >= c.manifest.parts) continue;
+          if (other.where === 'docs' && !Pack.PART_FILE.test(other.name)) continue;
+          const oc = await contentsOf(other);
+          if (oc && oc.manifest && oc.manifest.id === c.manifest.id && !parts.some((x) => x.c.manifest.part === oc.manifest.part)) parts.push({ src: other, c: oc });
+        }
+        parts.sort((a, b) => a.c.manifest.part - b.c.manifest.part);
+      }
+      let files;
+      try {
+        files = Pack.joinParts(parts.map((x) => ({ manifest: x.c.manifest, label: x.src.name, entries: [...x.c.entries].map(([name, e]) => ({ name, size: e.len, e, x })) }))).files;
+      } catch (e) {
+        looked.push({ name: src.name, where: src.where, result: shortWhy(e) });
         continue;
       }
       const hits = [];
@@ -1062,10 +1234,12 @@
         if (t.packed) pairs.push([Pack.key(t), t.packed, t.filename || '']);
         if (t.clip && t.clip.packed) pairs.push([Pack.clipKey(t), t.clip.packed, t.clip.filename || '']);
         for (const [k, entry, name] of pairs) {
-          const e = c.entries.get(c.prefix + entry);
-          if (!want.has(k) || !e || hits.some((h) => h.k === k)) continue;
+          const pf = files.get(c.prefix + entry);
+          if (!want.has(k) || !pf || hits.some((h) => h.k === k)) continue;
           try {
-            hits.push({ k, name, start: await c.start(e), size: e.len });
+            const pieces = [];
+            for (const p of pf.pieces) pieces.push({ src: p.entry.x.src, start: await p.entry.x.c.start(p.entry.e), size: p.entry.size });
+            hits.push({ k, name, size: pf.size, pieces });
           } catch (err) { /* not readable here: look in the next pack */ }
         }
       }
@@ -1073,22 +1247,41 @@
         looked.push({ name: src.name, where: src.where, result: 'not in it' });
         continue;
       }
-      if (src.rel) {
-        const fresh = keptIndex();
-        for (const h of hits) fresh[h.k] = { pack: src.rel, packSize: src.size, start: h.start, size: h.size, name: h.name, type: '' };
-        setKeptIndex(fresh);
-      } else {
-        // a pack somewhere else: the songs are copied into the app, as when it was opened
-        const items = hits.map((h) => ({ offset: h.start, length: h.size, directory: 'DATA', path: keptName(h.k, h.name) }));
+      const fresh = keptIndex();
+      const copies = [];
+      for (const h of hits) {
+        if (h.pieces.every((p) => p.src.rel)) {
+          // in the app's own pack(s) in Documents: played from there
+          const spans = h.pieces.map((p) => ({ pack: p.src.rel, packSize: p.src.size, start: p.start, size: p.size }));
+          fresh[h.k] = { pack: spans[0].pack, packSize: spans[0].packSize, start: spans[0].start, size: h.size, name: h.name, type: '' };
+          if (spans.length > 1) fresh[h.k].spans = spans;
+        } else copies.push(h);
+      }
+      setKeptIndex(fresh);
+      // a pack somewhere else: the songs are copied into the app, as when it was opened
+      let failedCopy = '';
+      for (const h of copies) {
+        const path = keptName(h.k, h.name);
         try {
-          const r = await nativeJob('copyParts', { uri: src.uri, items, note: 'Copying songs from a pack you opened before' });
-          const fresh = keptIndex();
-          hits.forEach((h, i) => { fresh[h.k] = { path: items[i].path, uri: (r.uris || [])[i] || '', name: h.name, size: h.size, type: '' }; });
-          setKeptIndex(fresh);
+          let uri = '';
+          if (h.pieces.length === 1 && h.pieces[0].src.uri) {
+            const r = await nativeJob('copyParts', { uri: h.pieces[0].src.uri, items: [{ offset: h.pieces[0].start, length: h.size, directory: 'DATA', path }], note: 'Copying songs from a pack you opened before' });
+            uri = (r.uris || [])[0] || '';
+          } else {
+            const items = h.pieces.map((p) => (p.src.uri ? { uri: p.src.uri, offset: p.start, length: p.size } : { directory: 'DOCUMENTS', path: p.src.rel, offset: p.start, length: p.size }));
+            uri = (await nativeJob('joinParts', { items, out: { directory: 'DATA', path }, note: 'Copying songs from a pack you opened before' })).uri || '';
+          }
+          const f2 = keptIndex();
+          f2[h.k] = { path, uri, name: h.name, size: h.size, type: '' };
+          setKeptIndex(f2);
         } catch (e) {
-          looked.push({ name: src.name, where: src.where, result: `has them, but copying failed (${shortWhy(e)})` });
-          continue;
+          failedCopy = shortWhy(e);
+          hits.splice(hits.indexOf(h), 1);
         }
+      }
+      if (failedCopy && !hits.length) {
+        looked.push({ name: src.name, where: src.where, result: `has them, but copying failed (${failedCopy})` });
+        continue;
       }
       for (const h of hits) want.delete(h.k);
       found += hits.length;
@@ -1182,18 +1375,24 @@
       localStorage.removeItem(PENDING_KEY);
       return;
     }
+    const rels = Array.isArray(p.rels) ? p.rels : [p.rel];
+    const sizes = Array.isArray(p.sizes) ? p.sizes : [p.packSize];
     try {
-      // Is the pack in Documents the new one (its size, and the date stamp written into it), or still the old?
-      const st = await P.Filesystem.stat({ path: p.rel, directory: 'DOCUMENTS' });
-      if (Number(st.size) === p.packSize) {
-        const end = await readBytes('DOCUMENTS', p.rel, p.packSize - 22, 22);
-        const ev = new DataView(end.buffer, end.byteOffset, 22);
-        const first = await readBytes('DOCUMENTS', p.rel, ev.getUint32(16, true) + 12, 4);
-        const fv = new DataView(first.buffer, first.byteOffset, 4);
-        if (ev.getUint32(0, true) === 0x06054b50 && fv.getUint16(0, true) === p.time && fv.getUint16(2, true) === p.date) {
-          await adoptPack(p.rel, p.packSize, new Map(p.places));
+      // Is each pack file in Documents the new one (its size, and the date stamp written into it), or still the old?
+      let all = true;
+      for (let i = 0; i < rels.length && all; i++) {
+        const st = await P.Filesystem.stat({ path: rels[i], directory: 'DOCUMENTS' });
+        if (Number(st.size) !== sizes[i]) {
+          all = false;
+          break;
         }
+        const end = await readBytes('DOCUMENTS', rels[i], sizes[i] - 22, 22);
+        const ev = new DataView(end.buffer, end.byteOffset, 22);
+        const first = await readBytes('DOCUMENTS', rels[i], ev.getUint32(16, true) + 12, 4);
+        const fv = new DataView(first.buffer, first.byteOffset, 4);
+        all = ev.getUint32(0, true) === 0x06054b50 && fv.getUint16(0, true) === p.time && fv.getUint16(2, true) === p.date;
       }
+      if (all) await adoptPack(rels, sizes, new Map(p.places));
     } catch (e) {
       // the old pack is still there as it was, and the songs still point into it
     }
@@ -1278,14 +1477,21 @@
   async function nativeMissing(files) {
     const srcs = [...files.values()].filter((f) => f && f.where);
     if (!srcs.length) return new Set();
-    const r = await BW.checkFiles({ files: srcs.map((f) => ({ directory: f.where.directory, path: f.where.path, size: f.where.offset + f.size })) });
-    return new Set((r.bad || []).map((i) => srcs[Number(i)]));
+    const checks = [];
+    srcs.forEach((f, i) => {
+      for (const x of f.where.spans || [{ directory: f.where.directory, path: f.where.path, offset: f.where.offset, length: f.size }]) {
+        checks.push({ i, directory: x.directory, path: x.path, size: x.offset + x.length });
+      }
+    });
+    const r = await BW.checkFiles({ files: checks.map(({ i, ...c }) => c) });
+    return new Set((r.bad || []).map((j) => srcs[checks[Number(j)].i]));
   }
   function nativeCheck(src, bad) {
     if (!src.where) return Pack.probe(src);
     if (bad.has(src)) {
-      throw new Error(src.where.directory === 'DOCUMENTS'
-        ? `The pack it was saved in (${src.where.path.split('/').pop()}) isn't on the phone any more, or was changed`
+      const w = src.where.spans ? src.where.spans[0] : src.where;
+      throw new Error(w.directory === 'DOCUMENTS'
+        ? `The pack it was saved in (${src.where.spans ? `${src.where.spans.length} parts, starting with ` : ''}${w.path.split('/').pop()}) isn't on the phone any more, or was changed`
         : "The app's own copy of it is gone");
     }
     return Promise.resolve();
@@ -1293,24 +1499,40 @@
 
   // Saves the planned pack with the app's own code. The few small parts (the playlist, covers, visuals) and any
   // song the app has no copy of yet go into one temporary file first; everything else is read where it is.
-  // Returns what keepPack returns, plus the pack's size.
+  // A pack in parts (0.9.1): every part is written first ("<part>.saving"), then all of them take the old ones'
+  // place in one step, so a save cut short never leaves a mix of old and new parts.
+  // Returns { uris, kept, rels, sizes, names } (rels only when it went into Documents).
   async function keepPackNative(name, res, onSave, onParts) {
-    const plan = res.plan;
-    const PARTS = 'pack-parts.tmp';
-    const loose = plan.entries.filter((e) => !e.blob.where);
+    const plans = res.parts;
+    const base = name.replace(/\.lmmpack$/i, '');
+    const names = plans.map((p, i) => Pack.partFileName(base, i + 1));
+    const TMP = 'pack-parts.tmp';
+    const all = plans.flatMap((p) => p.entries);
+    const loose = all.filter((e) => !e.blob.where);
     const at = new Map();
     let off = 0;
     const pieces = [];
     for (const e of loose) {
       at.set(e, off);
       off += e.blob.size;
-      pieces.push(e.blob.lazy ? new Blob([await e.blob.read(0, e.blob.size)]) : e.blob);
+      if (e.blob.lazy) pieces.push(new Blob([await e.blob.read(0, e.blob.size)]));
+      else if (typeof e.blob.bytes === 'function' && !(e.blob instanceof Blob)) {
+        // a file the picker gave that has no copy in the app yet
+        if (e.blob.size > 64 * 1024 * 1024) {
+          const err = e.track ? Pr.songError(e.track, e.clip ? 'read the video clip picked for' : 'read', new Error('it is still being copied into the app; wait a moment and save the pack again'), 'phone') : new Error(`${e.name} is still being copied into the app; wait a moment and save the pack again`);
+          throw err;
+        }
+        pieces.push(new Blob([await e.blob.bytes()]));
+      } else pieces.push(e.blob);
     }
-    const list = plan.entries.map((e) => (e.blob.where
-      ? { name: e.name, directory: e.blob.where.directory, path: e.blob.where.path, offset: e.blob.where.offset, length: e.blob.size }
-      : { name: e.name, directory: 'CACHE', path: PARTS, offset: at.get(e), length: e.blob.size }));
+    const listOf = (plan) => plan.entries.map((e) => {
+      const w = e.blob.where;
+      if (w && w.spans) return { name: e.name, segments: w.spans.map((x) => ({ directory: x.directory, path: x.path, offset: x.offset, length: x.length })) };
+      if (w) return { name: e.name, directory: w.directory, path: w.path, offset: w.offset, length: e.blob.size };
+      return { name: e.name, directory: 'CACHE', path: TMP, offset: at.get(e), length: e.blob.size };
+    });
     const songOf = (entry) => {
-      const e = plan.entries.find((x) => x.name === entry);
+      const e = all.find((x) => x.name === entry);
       return e && e.track ? e : null;
     };
     const readFailed = (err) => {
@@ -1319,15 +1541,32 @@
       const why = new Error(String(err.message || 'it could not be read'));
       return e.clip ? Pr.songError(e.track, 'read the video clip picked for', why, 'phone') : Pr.songError(e.track, 'read', why, 'phone');
     };
+    // progress across every part
+    const total = plans.reduce((n, p) => n + p.entries.reduce((m, e) => m + e.blob.size, 0), 0);
+    let before = 0;
+    const partProgress = onSave ? (done) => onSave(before + done, total) : null;
+    const writeAll = async (directory, rels, stage) => {
+      const out = [];
+      before = 0;
+      for (let i = 0; i < plans.length; i++) {
+        const plan = plans[i];
+        const note = plans.length > 1 ? `Saving "${names[i]}" (part ${i + 1} of ${plans.length})` : `Saving "${name}"`;
+        // (need: this part and the ones after it, so a pack that won't fit is turned away before a byte is written)
+        const need = plans.slice(i).reduce((n, p) => n + p.size, 0);
+        const r = await nativeJob('writePack', { entries: listOf(plan), time: plan.time, date: plan.date, size: plan.size, need, out: { directory, path: rels[i] }, note, stage }, partProgress);
+        out.push({ uri: r.uri, size: Number(r.size) });
+        before += plan.entries.reduce((m, e) => m + e.blob.size, 0);
+      }
+      return out;
+    };
     packWriting = true;
     try {
       try {
-        await writeBig('CACHE', PARTS, new Blob(pieces), onParts);
+        await writeBig('CACHE', TMP, new Blob(pieces), onParts);
       } catch (e) {
         throw e && e.plain ? e : Pr.fileError(name, 'make the pack', e, 'phone');
       }
-      const args = { entries: list, time: plan.time, date: plan.date, size: plan.size };
-      const rel = `${KEEP_DIR}/${name}`;
+      const rels = names.map((n) => `${KEEP_DIR}/${n}`);
       let documents = true;
       try {
         const perm = await P.Filesystem.checkPermissions().catch(() => null);
@@ -1339,12 +1578,15 @@
         documents = false;
       }
       if (documents) {
-        localStorage.setItem(PENDING_KEY, JSON.stringify({ rel, packSize: plan.size, time: plan.time, date: plan.date, places: [...res.places] }));
+        const multi = plans.length > 1;
+        localStorage.setItem(PENDING_KEY, JSON.stringify({ rel: rels[0], rels, packSize: plans[0].size, sizes: plans.map((p) => p.size), time: plans[0].time, date: plans[0].date, places: [...res.places] }));
         try {
-          const r = await nativeJob('writePack', { ...args, out: { directory: 'DOCUMENTS', path: rel }, note: `Saving "${name}"` }, onSave);
-          return { uri: r.uri, kept: `Documents/${rel}`, rel, size: Number(r.size) };
+          const got = await writeAll('DOCUMENTS', rels, multi);
+          if (multi) await nativeJob('commitParts', { directory: 'DOCUMENTS', paths: rels });
+          return { uris: got.map((g) => g.uri), kept: multi ? `Documents/${KEEP_DIR}` : `Documents/${rels[0]}`, rels, sizes: got.map((g) => g.size), names };
         } catch (e) {
           localStorage.removeItem(PENDING_KEY);   // the old pack (if any) is untouched
+          for (const r of rels) P.Filesystem.deleteFile({ path: `${r}.saving`, directory: 'DOCUMENTS' }).catch(() => {});
           const song = readFailed(e);
           if (song) throw song;
           if (e && (e.code === 'NOSPACE' || e.code === 'STOPPED')) throw nativeError(e, 'saving the pack');
@@ -1353,15 +1595,39 @@
       }
       await clearOldCachePacks();
       try {
-        const r = await nativeJob('writePack', { ...args, out: { directory: 'CACHE', path: name }, note: `Saving "${name}"` }, onSave);
-        return { uri: r.uri, kept: '', size: Number(r.size) };
+        const got = await writeAll('CACHE', names, false);
+        return { uris: got.map((g) => g.uri), kept: '', sizes: got.map((g) => g.size), names };
       } catch (e) {
         throw readFailed(e) || Pr.fileError(name, 'save', nativeError(e, 'saving the pack'), 'phone');
       }
     } finally {
       packWriting = false;
-      P.Filesystem.deleteFile({ path: PARTS, directory: 'CACHE' }).catch(() => {});
+      P.Filesystem.deleteFile({ path: TMP, directory: 'CACHE' }).catch(() => {});
     }
+  }
+
+  // Free space: Android's own check happens as the pack is written (and says "out of space"); before that the app
+  // asks for nothing, as the Filesystem plugin can't tell free space. Parts of an earlier, bigger save of the same
+  // pack that this save doesn't have are removed once the new pack is in place.
+  async function removeStaleParts(base, parts, id) {
+    let n = 0;
+    for (let k = Math.max(2, parts + 1); k <= 999; k++) {
+      const rel = `${KEEP_DIR}/${Pack.partFileName(base, k)}`;
+      let st;
+      try {
+        st = await P.Filesystem.stat({ path: rel, directory: 'DOCUMENTS' });
+      } catch (e) {
+        break;
+      }
+      try {
+        const info = await readPackPart(docFile(rel, Number(st.size)));
+        if (info.manifest && info.manifest.id !== id) {
+          await P.Filesystem.deleteFile({ path: rel, directory: 'DOCUMENTS' });
+          n++;
+        }
+      } catch (e) { /* not a part of a pack: left alone */ }
+    }
+    return n;
   }
 
   // "Save pack": the playlist and the phone's own song files, packed into one file, saved on the phone,
@@ -1390,6 +1656,18 @@
     const native = !!(P.Filesystem && P.Share && hasNative('writePack'));
     // songs the app lost track of but a saved pack still holds go in too (and nothing is left out by mistake)
     if (P.Filesystem) await relinkFromPacks(session.tracks).catch(() => 0);
+    // songs just added may still be being copied into the app: the pack waits for them (the app's own code reads
+    // its copies; a file the picker gave can't be handed to it)
+    if (native && (keeping || keepQueue.length)) {
+      prog.step(0);
+      const was = keepPaused;
+      keepPaused = false;
+      try {
+        await waitForCopies(prog);
+      } finally {
+        keepPaused = was;
+      }
+    }
     const files = allFiles(session.tracks);
     let bad = new Set();
     if (native) {
@@ -1423,7 +1701,9 @@
         ? `Left out of the pack: ${Pr.clipText(u.track)}. ${Pr.plain(u.error, 'phone').replace(/\.?$/, '.')} Pick the clip again in the song's ✎ box.`
         : `Left out of the pack: ${Pr.songText(u.track, 'phone')}. ${String(Pr.plain(u.error, 'phone')).replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, '.')} Add the song again from the phone and save the pack again.`, 'err');
     }
-    const planned = native ? res.plan.size : res.blob.size;
+    const planned = res.size;
+    const nParts = res.parts.length;
+    if (nParts > 1) log(`The pack is over 4 GB, so it's saved in ${nParts} parts (${Pack.partFileName(name.replace(/\.lmmpack$/i, ''), 1)}, ${Pack.partFileName(name.replace(/\.lmmpack$/i, ''), 2)}${nParts > 2 ? '…' : ''}). Keep them together: the computer opens them from any one of them when they're in the same folder.`);
     if (devices.length) log(`Packing ${res.packed} song file${res.packed === 1 ? '' : 's'} from this phone (${Pack.sizeText(planned)}).`);
     if (res.clips) log(`Packing ${res.clips} video clip${res.clips === 1 ? '' : 's'} picked for songs.`);
     const lostClips = res.missing.filter((t) => t.missingClip);
@@ -1433,13 +1713,16 @@
       log(`${res.missing.length} phone song${res.missing.length === 1 ? " isn't" : "s aren't"} on this phone any more, so ${res.missing.length === 1 ? "it isn't" : "they aren't"} in the pack. Add ${res.missing.length === 1 ? 'it' : 'them'} again to include ${res.missing.length === 1 ? 'it' : 'them'}; otherwise the computer looks in its music folders.`, 'err');
     }
     if (!(P.Filesystem && P.Share)) {
-      // Plain browser preview: download the file.
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(res.blob.lazy ? new Blob([await res.blob.read(0, res.blob.size)]) : res.blob);
-      a.download = name;
-      a.click();
+      // Plain browser preview: download the file (each part).
+      res.parts.forEach((p, i) => {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(p.blob);
+        a.download = Pack.partFileName(name.replace(/\.lmmpack$/i, ''), i + 1);
+        a.click();
+      });
       return name;
     }
+    if (!native && nParts > 1) throw new Error('This pack is over 4 GB, so it has to be saved in parts, which this version of the app can only do with its own pack writer. Update the app.');
     last = -1;
     const onSave = (done, total) => {
       prog.step(2);
@@ -1451,15 +1734,20 @@
       }
     };
     prog.step(native ? 1 : 2);
-    const { uri, kept, rel, size } = native
-      ? await keepPackNative(name, res, onSave, (done, total) => prog.set(done, total, `${mb(done)} of ${mb(total)} MB`))
-      : await keepPack(name, res.blob, onSave);
-    const packSize = size || planned;
-    log(kept ? `Saved on this phone in ${kept}.` : "This phone didn't allow saving to Documents, so the pack is only shared.", kept ? 'good' : 'err');
+    let saved;
+    if (native) saved = await keepPackNative(name, res, onSave, (done, total) => prog.set(done, total, `${mb(done)} of ${mb(total)} MB`));
+    else {
+      const k = await keepPack(name, res.blob, onSave);
+      saved = { uris: [k.uri], kept: k.kept, rels: k.rel ? [k.rel] : null, sizes: [k.size || planned], names: [name] };
+    }
+    const { uris, kept, rels } = saved;
+    log(kept ? (nParts > 1 ? `Saved on this phone in ${kept}: ${saved.names.join(', ')}.` : `Saved on this phone in ${kept}.`) : "This phone didn't allow saving to Documents, so the pack is only shared.", kept ? 'good' : 'err');
     prog.step(3);
-    if (rel) {
+    if (rels) {
       // The pack is the one place the songs need to be now: play them from it, and delete the app's own copies.
-      const freed = await adoptPack(rel, packSize, res.places);
+      const freed = await adoptPack(rels, saved.sizes, res.places);
+      const stale = await removeStaleParts(name.replace(/\.lmmpack$/i, ''), nParts, res.id).catch(() => 0);
+      if (stale) log(`Removed ${stale} part${stale === 1 ? '' : 's'} left in Documents/${KEEP_DIR} from an earlier, bigger save of this pack.`);
       localStorage.removeItem(PENDING_KEY);
       const pruned = await pruneKept(session.tracks);
       if (freed + pruned) log(`Cleared ${freed + pruned} song cop${freed + pruned === 1 ? 'y' : 'ies'} the app was keeping while you worked. The songs now play from the pack you saved.`);
@@ -1468,35 +1756,78 @@
     prog.done();
     if (!Bg.isVisible()) {
       // Android only opens the share menu over the app itself, so it waits until you come back.
-      Bg.tell(prog.bg, 'Pack saved', `"${name}" is saved in Documents/LMM Playlist Helper with ${res.packed} song file${res.packed === 1 ? '' : 's'}.${(res.unreadable || []).length ? ` ${res.unreadable.length} song${res.unreadable.length === 1 ? " couldn't be read and was" : "s couldn't be read and were"} left out: open the app to see which.` : ''} Tap to open the app and send it on.`, (res.unreadable || []).length > 0);
+      Bg.tell(prog.bg, 'Pack saved', `"${name}"${nParts > 1 ? ` (in ${nParts} parts)` : ''} is saved in Documents/LMM Playlist Helper with ${res.packed} song file${res.packed === 1 ? '' : 's'}.${(res.unreadable || []).length ? ` ${res.unreadable.length} song${res.unreadable.length === 1 ? " couldn't be read and was" : "s couldn't be read and were"} left out: open the app to see which.` : ''} Tap to open the app and send it on.`, (res.unreadable || []).length > 0);
       Bg.pause(prog.bg);
       await Bg.whenVisible();
     }
     try {
-      await P.Share.share({ title: session.name, text: 'Lazy Mixtape Maker playlist helper song pack', files: [uri], dialogTitle: 'Send the songs and playlist to your computer' });
+      await P.Share.share({ title: session.name, text: nParts > 1 ? `Lazy Mixtape Maker playlist helper song pack, in ${nParts} parts (keep them together)` : 'Lazy Mixtape Maker playlist helper song pack', files: uris, dialogTitle: nParts > 1 ? `Send all ${nParts} parts of the pack to your computer` : 'Send the songs and playlist to your computer' });
     } catch (e) {
       if (!/cancel/i.test(e.message || '')) throw e;   // closing the share menu is fine: the pack is saved
     }
-    return `${name} with ${res.packed} song file${res.packed === 1 ? '' : 's'}`;
+    return `${name}${nParts > 1 ? ` (in ${nParts} parts)` : ''} with ${res.packed} song file${res.packed === 1 ? '' : 's'}`;
   }
 
   // Opens anything the phone was given: a song pack, a session, or a Lazy Mixtape Maker project.
   async function openAnything(progress, given) {
     // Android's own picker gives the app a file it can read directly (fast, and on its own when the screen is off).
-    const [f] = given || await pick('*/*', false, 'open');
+    // Several can be picked at once: the parts of a pack over 4 GB.
+    const list = given || await pick('*/*', true, 'open');
+    const [f] = list || [];
     if (!f) return null;
     try {
-      return await openPicked(f, progress || NO_PROGRESS);
+      return await openPicked(f, progress || NO_PROGRESS, list.slice(1));
     } catch (e) {
       throw e && e.plain ? e : Pr.fileError(f.name, 'open', e, 'phone', /could not be read|NotReadable/i.test(`${e && e.name} ${e && e.message}`) ? 'Pick it again from where it is now.' : '');
     }
   }
 
-  async function openPicked(f, prog) {
+  async function openPicked(f, prog, others = []) {
     if (await Pack.isZip(f)) {
       prog.step(0);
       prog.set(0, 1, f.name);
-      const { text, songs, places, visuals } = await Pack.unpackLazy(f);
+      // the file picked first, then any others picked with it (the other parts of a pack in parts)
+      let first = await readPackPart(f);
+      const rest = [];
+      for (const o of others) {
+        try {
+          if (await Pack.isZip(o)) rest.push(await readPackPart(o));
+        } catch (e) { /* not a pack: ignored */ }
+      }
+      // the part with the playlist leads (any part can be the one picked first)
+      const one = [first, ...rest].find((x) => x.manifest && x.manifest.part === 1 && (!first.manifest || x.manifest.id === first.manifest.id));
+      if (one && one !== first) {
+        rest.splice(rest.indexOf(one), 1, first);
+        first = one;
+      }
+      const set = await packSet(first, rest);
+      const names = [...set.files.keys()];
+      const sessName = names.find((n) => n === Pack.SESSION_ENTRY) || names.find((n) => /(^|\/)[^/]+\.lmmhelper$/i.test(n));
+      if (!sessName) throw new Error("This zip file has no playlist helper session in it, so it isn't a song pack");
+      const sessPf = set.files.get(sessName);
+      const sessBytes = new Uint8Array(await sessPf.pieces[0].entry.blob.arrayBuffer());
+      if (sessPf.pieces.length !== 1 || sessBytes.length !== sessPf.size || Pack.crcUpdate(0, sessBytes) !== sessPf.pieces[0].entry.crc) {
+        throw new Error('The playlist inside this pack is damaged. The pack may not have finished copying.');
+      }
+      const prefix = sessName.includes('/') ? sessName.slice(0, sessName.lastIndexOf('/') + 1) : '';
+      const songs = new Map();
+      const covers = new Map();
+      let visuals = '';
+      for (const [name, pf] of set.files) {
+        const n = name.startsWith(prefix) ? name.slice(prefix.length) : name;
+        if ((Pack.safeSongEntry(n) || Pack.safeClipEntry(n)) && pf.pieces.every((x) => x.entry.start >= 0 && x.entry.blob.size === x.entry.size)) songs.set(n, pf);
+        const one1 = pf.pieces.length === 1 && pf.pieces[0].entry;
+        if (n === Pack.VISUALS_ENTRY && one1 && one1.size <= 64 * 1024 * 1024) {
+          const b = new Uint8Array(await one1.blob.arrayBuffer());
+          if (Pack.crcUpdate(0, b) === one1.crc) visuals = new TextDecoder('utf-8').decode(b);
+        }
+        const c = Pack.COVER_ENTRY.exec(n);
+        if (c && one1 && one1.size <= 2 * 1024 * 1024) {
+          const b = new Uint8Array(await one1.blob.arrayBuffer());
+          if (Pack.crcUpdate(0, b) === one1.crc) covers.set(c[1], b);
+        }
+      }
+      const text = Pack.mergeCovers(new TextDecoder('utf-8').decode(sessBytes), covers);
       prog.set(1, 1, f.name);
       const session = S.parse(text);
       // the pack's list of visuals (the computer's Lazy Mixtape Maker library) joins the phone's
@@ -1504,57 +1835,92 @@
       // A pack this app saved: its songs stay in it. Any other pack (one from the computer, say): copies are kept
       // until you save a pack here.
       await keptReady;
-      if (f.uri) await rememberOpened(f);
-      const rel = await ownPack(f);
+      for (const part of set.parts) if (part.file.uri) await rememberOpened(part.file);
+      // every part must be the app's own (in Documents) for the songs to play from it in place
+      const rels = [];
+      for (const part of set.parts) {
+        const r = part.file.rel || await ownPack(part.file);
+        if (!r) {
+          rels.length = 0;
+          break;
+        }
+        rels.push(r);
+      }
+      const own = rels.length === set.parts.length;
+      const sizes = set.parts.map((x) => Number(x.file.size));
       const inPack = new Map();
       // A file from Android's own picker: its songs are copied by the app's own code, all in one go.
-      const viaApp = !!f.uri && hasNative('copyParts');
+      const viaApp = set.parts.every((x) => x.file.uri || x.file.rel) && hasNative('copyParts');
       const toCopy = [];
-      const take = (k, song, name) => {
-        if (viaApp && song.uri) {
-          if (!toCopy.some((c) => c.key === k)) toCopy.push({ key: k, song, name });
-        } else remember(k, song, name);
+      const joinedBlob = (pf) => (pf.pieces.length === 1 ? pf.pieces[0].entry.blob : Pack.lazyJoin(pf.pieces.map((x) => ({
+        lazy: true, size: x.entry.size, read: async (a, b) => new Uint8Array(await x.entry.blob.slice(a, b).arrayBuffer()),
+      }))));
+      const take = (k, pf, name) => {
+        if (viaApp) {
+          if (!toCopy.some((c) => c.key === k)) toCopy.push({ key: k, pf, name });
+        } else remember(k, joinedBlob(pf), name);
       };
       for (const t of session.tracks) {
         if ((t.source !== 'device' && t.source !== 'lmm') || !t.packed || !songs.has(t.packed)) continue;
-        if (rel && places.has(t.packed)) {
-          if (!f.uri) picked.set(Pack.key(t), songs.get(t.packed));
-          inPack.set(Pack.key(t), places.get(t.packed));
-        } else take(Pack.key(t), songs.get(t.packed), t.filename || t.packed);
+        const pf = songs.get(t.packed);
+        if (own) inPack.set(Pack.key(t), placeOf(pf));
+        else take(Pack.key(t), pf, t.filename || t.packed);
       }
       // the video clips picked for songs, the same way
       for (const t of session.tracks) {
         if (t.visual !== '@clip' || !t.clip || !t.clip.packed || !songs.has(t.clip.packed)) continue;
         const k = Pack.clipKey(t);
         if (inPack.has(k) || picked.has(k) || toCopy.some((c) => c.key === k)) continue;
-        if (rel && places.has(t.clip.packed)) {
-          if (!f.uri) picked.set(k, songs.get(t.clip.packed));
-          inPack.set(k, places.get(t.clip.packed));
-        } else take(k, songs.get(t.clip.packed), t.clip.filename || t.clip.packed);
+        const pf = songs.get(t.clip.packed);
+        if (own) inPack.set(k, placeOf(pf));
+        else take(k, pf, t.clip.filename || t.clip.packed);
       }
       if (toCopy.length) {
         prog.step(1);
         const have = keptIndex();
-        const need = toCopy.filter((c) => !(have[c.key] && have[c.key].size === c.song.size));
-        const items = need.map((c) => ({ offset: c.song.start, length: c.song.size, directory: 'DATA', path: keptName(c.key, c.name) }));
-        const total = need.reduce((n, c) => n + c.song.size, 0);
+        const need = toCopy.filter((c) => !(have[c.key] && have[c.key].size === c.pf.size));
+        const total = need.reduce((n, c) => n + c.pf.size, 0);
         if (need.length) {
           prog.set(0, total, `${need.length} song file${need.length === 1 ? '' : 's'}`);
+          const uriOf = async (file) => file.uri || (await P.Filesystem.getUri({ path: file.rel, directory: 'DOCUMENTS' })).uri;
+          let before = 0;
+          const idx = keptIndex();
+          let copied = 0;
           try {
-            const r = await nativeJob('copyParts', { uri: f.uri, items, note: 'Copying the songs from the pack' }, (done, all) => {
-              let at = 0;
-              let n = 0;
-              while (n < need.length && at + need[n].song.size <= done) at += need[n++].song.size;
-              prog.set(done, all, need[Math.min(n, need.length - 1)].name);
-            });
-            const idx = keptIndex();
-            need.forEach((c, i) => {
-              idx[c.key] = { path: items[i].path, uri: (r.uris || [])[i] || '', name: c.name, size: c.song.size, type: '' };
-            });
-            setKeptIndex(idx);
-            note(`Kept ${need.length} file${need.length === 1 ? '' : 's'} from the pack on this phone until you save a pack, so the songs play even after the app is closed.`, 'good');
+            // songs in one piece: one copy job for each part of the pack
+            for (let p = 0; p < set.parts.length; p++) {
+              const mine = need.filter((c) => c.pf.pieces.length === 1 && c.pf.pieces[0].part === p + 1);
+              if (!mine.length) continue;
+              const items = mine.map((c) => ({ offset: c.pf.pieces[0].entry.start, length: c.pf.size, directory: 'DATA', path: keptName(c.key, c.name) }));
+              const from = before;
+              const r = await nativeJob('copyParts', { uri: await uriOf(set.parts[p].file), items, note: set.parts.length > 1 ? `Copying the songs from part ${p + 1} of ${set.parts.length} of the pack` : 'Copying the songs from the pack' }, (done, all) => {
+                let at = 0;
+                let n = 0;
+                while (n < mine.length && at + mine[n].pf.size <= done) at += mine[n++].pf.size;
+                prog.set(from + done, total, mine[Math.min(n, mine.length - 1)].name);
+              });
+              mine.forEach((c, i) => {
+                idx[c.key] = { path: items[i].path, uri: (r.uris || [])[i] || '', name: c.name, size: c.pf.size, type: '' };
+              });
+              setKeptIndex(idx);
+              copied += mine.length;
+              before += mine.reduce((n, c) => n + c.pf.size, 0);
+            }
+            // a file in pieces in several parts: joined into one copy
+            for (const c of need.filter((x) => x.pf.pieces.length > 1)) {
+              const items = [];
+              for (const x of c.pf.pieces) items.push({ uri: await uriOf(set.parts[x.part - 1].file), offset: x.entry.start, length: x.entry.size });
+              const path = keptName(c.key, c.name);
+              const from = before;
+              const r = await nativeJob('joinParts', { items, out: { directory: 'DATA', path }, note: `Copying ${c.name} from the pack's parts` }, (done) => prog.set(from + done, total, c.name));
+              idx[c.key] = { path, uri: r.uri || '', name: c.name, size: c.pf.size, type: '' };
+              setKeptIndex(idx);
+              copied++;
+              before += c.pf.size;
+            }
+            note(`Kept ${copied} file${copied === 1 ? '' : 's'} from the pack on this phone until you save a pack, so the songs play even after the app is closed.`, 'good');
           } catch (e) {
-            note(`Couldn't copy the songs out of "${f.name}" (a file on the phone): ${nativeError(e, 'copying the songs').message.replace(/\.$/, '')}. The playlist is open, but its songs can't play on this phone until you open the pack again.`, 'err');
+            note(`Couldn't copy ${copied ? 'all ' : ''}the songs out of "${f.name}"${set.parts.length > 1 ? ` and its other parts` : ''} (a file on the phone): ${nativeError(e, 'copying the songs').message.replace(/\.$/, '')}. The playlist is open, but ${copied ? `${need.length - copied} of its songs` : 'its songs'} can't play on this phone until you open the pack again.`, 'err');
           }
         }
         prog.set(total, total, '');
@@ -1566,7 +1932,7 @@
           if (idx[key] && idx[key].path) drop.push(idx[key].path);
           const song = session.tracks.find((t) => Pack.key(t) === key);
           const clipOf = !song && session.tracks.find((t) => t.clip && Pack.clipKey(t) === key);
-          idx[key] = { pack: rel, packSize: f.size, start: at.start, size: at.size, name: song ? song.filename || '' : clipOf ? clipOf.clip.filename || '' : '', type: '' };
+          idx[key] = keptFromPlace(at, rels, sizes, song ? song.filename || '' : clipOf ? clipOf.clip.filename || '' : '', '');
         }
         setKeptIndex(idx);
         for (const p of drop) await delCopy(p);
@@ -1575,6 +1941,7 @@
         prog.step(1);
         await waitForCopies(prog);
       }
+      if (set.parts.length > 1) note(`Opened a pack in ${set.parts.length} parts: ${set.parts.map((x) => x.file.name).join(', ')}.`, 'good');
       return { type: 'session', session };
     }
     const text = await f.text();

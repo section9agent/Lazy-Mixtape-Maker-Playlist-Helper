@@ -585,6 +585,7 @@ app.whenReady().then(() => {
         if (ev.total) send('build:event', { type: 'job', step: `Unpacking the songs: ${ev.title}`, done: ev.done, total: ev.total });
       },
     });
+    if ((res.parts || []).length > 1) stage(`The pack came in ${res.parts.length} parts, all found: ${res.parts.map((f) => path.basename(f)).join(', ')}.`);
     const n = res.unpacked + res.reused;
     if (n) stage(`The pack's ${n} song${n === 1 ? ' is' : 's are'} in ${res.dir}${res.reused && !res.unpacked ? ' (already unpacked earlier)' : ''}. That's the mixtape's own folder: Build or Save moves ${n === 1 ? 'it' : 'them'} into place there, so there's only ever one copy. The pack itself is yours to keep or delete.`);
     if (res.clipsUnpacked) stage(`${res.clipsUnpacked} video clip${res.clipsUnpacked === 1 ? '' : 's'} for the songs' visuals unpacked into ${res.clipsDir}.`);

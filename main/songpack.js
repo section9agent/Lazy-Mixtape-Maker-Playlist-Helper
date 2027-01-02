@@ -43,7 +43,8 @@ function readEntries(file) {
     const count = tail.readUInt16LE(eocd + 10);
     const cdSize = tail.readUInt32LE(eocd + 12);
     const cdOff = tail.readUInt32LE(eocd + 16);
-    if (cdOff === 0xffffffff || count === 0xffff) throw new Error('This pack is too big to open (over 4 GB)');
+    // (a zip64 file from another zip tool: the helper's own packs over 4 GB come in parts instead)
+    if (cdOff === 0xffffffff || count === 0xffff) throw new Error("This zip file uses zip64 (a big-file format) that the helper doesn't read. Packs the helper saves over 4 GB come in parts instead; save the pack again from the helper.");
     const cd = readAt(fd, cdOff, cdSize);
     const entries = [];
     let p = 0;
@@ -139,6 +140,149 @@ function isPack(file) {
   }
 }
 
+// ---------- packs in parts (0.9.1) ----------
+// A pack too big for one zip file comes in parts ("Mix.lmmpack", "Mix.part2.lmmpack"…; see shared/songpack.js).
+// Opening any one of them finds the others in the same folder: first by name, then by what their pack-parts.json
+// says (so renamed parts are found too). A part that's missing, or from another save of the pack, is named.
+function smallEntry(file, entry, max = 64 * 1024) {
+  if (entry.method !== 0 || entry.usize > max) return null;
+  const fd = fs.openSync(file, 'r');
+  try {
+    const h = readAt(fd, entry.offset, 30);
+    if (h.length < 30 || h.readUInt32LE(0) !== 0x04034b50) return null;
+    const b = readAt(fd, entry.offset + 30 + h.readUInt16LE(26) + h.readUInt16LE(28), entry.usize);
+    return b.length === entry.usize && Pack.crcUpdate(0, b) === entry.crc ? b.toString('utf8') : null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+function partInfo(file) {
+  const entries = readEntries(file);
+  const m = entries.find((e) => e.name === Pack.PARTS_ENTRY);
+  const text = m && smallEntry(file, m);
+  return { file, entries, manifest: text ? Pack.readPartsText(text) : null };
+}
+function madeText(m) {
+  const d = m && m.made ? new Date(m.made) : null;
+  return d && !Number.isNaN(d.getTime()) ? `, saved ${d.toLocaleString()}` : '';
+}
+
+// Every part of the pack `file` belongs to. Returns { parts: [file], files: Map(entry name -> { size, pieces:
+// [{ file, entry }] }), id }. An ordinary one-file pack is one part, with each entry one piece.
+function readPackSet(file) {
+  const first = partInfo(file);
+  const m = first.manifest;
+  const single = () => {
+    const files = new Map();
+    for (const e of first.entries) files.set(e.name, { size: e.usize, pieces: [{ file, entry: e }] });
+    return { parts: [file], files, id: '' };
+  };
+  if (!m || m.parts === 1) return single();
+  const dir = path.dirname(file);
+  const found = new Map([[m.part, first]]);
+  const strangers = [];
+  const bases = [...new Set([Pack.partOfName(file).base, m.base].filter(Boolean))];
+  const nameOf = (k) => Pack.partFileName(bases[0], k);
+  const take = (info) => {
+    if (!info.manifest) return false;
+    if (info.manifest.id !== m.id) {
+      strangers.push(info);
+      return false;
+    }
+    if (!found.has(info.manifest.part)) found.set(info.manifest.part, info);
+    return true;
+  };
+  for (let k = 1; k <= m.parts; k++) {
+    for (const b of bases) {
+      if (found.has(k)) break;
+      const cand = path.join(dir, Pack.partFileName(b, k));
+      if (cand === file || !fs.existsSync(cand)) continue;
+      try {
+        take(partInfo(cand));
+      } catch (e) { /* not a readable zip */ }
+    }
+  }
+  if (found.size < m.parts) {
+    // renamed parts: any other pack in the folder that says it's part of this one
+    let names = [];
+    try {
+      names = fs.readdirSync(dir).filter((n) => /\.(lmmpack|zip)$/i.test(n));
+    } catch (e) {
+      names = [];
+    }
+    for (const n of names) {
+      const cand = path.join(dir, n);
+      if ([...found.values()].some((x) => x.file === cand) || strangers.some((x) => x.file === cand)) continue;
+      try {
+        const info = partInfo(cand);
+        if (info.manifest && info.manifest.id === m.id) take(info);
+      } catch (e) { /* not a pack */ }
+    }
+  }
+  const lost = [];
+  for (let k = 1; k <= m.parts; k++) if (!found.has(k)) lost.push(k);
+  if (lost.length) {
+    const odd = strangers.filter((x) => lost.includes(x.manifest.part) || lost.includes(Pack.partOfName(x.file).part));
+    const e = new Error(`This pack comes in ${m.parts} parts, and ${lost.length === 1 ? 'part' : 'parts'} ${lost.join(', ')} (${lost.map(nameOf).join(', ')}) ${lost.length === 1 ? "isn't" : "aren't"} in ${dir}.`
+      + (odd.length ? ` ${odd.map((x) => `${path.basename(x.file)} is there, but it's from another save of the pack${madeText(x.manifest)} (this one is${madeText(m).replace(/^, /, ' ') || ' a different one'}).`).join(' ')}` : '')
+      + ` Put all ${m.parts} parts in the same folder and open it again.`);
+    e.plain = true;
+    e.missingParts = lost.map(nameOf);
+    throw e;
+  }
+  const parts = [...found.entries()].sort((a, b) => a[0] - b[0]).map(([, info]) => ({
+    manifest: info.manifest, label: path.basename(info.file), file: info.file,
+    entries: info.entries.map((e) => ({ ...e, size: e.usize })),
+  }));
+  const joined = Pack.joinParts(parts, nameOf);
+  const files = new Map();
+  for (const [name, f] of joined.files) {
+    files.set(name, { size: f.size, pieces: f.pieces.map((p) => ({ file: parts[p.part - 1].file, entry: p.entry })) });
+  }
+  return { parts: parts.map((p) => p.file), files, id: m.id };
+}
+
+// Writes a file from a pack (all its pieces, in order) to `dest`, checking each piece's size and checksum.
+async function extractFile(pf, dest) {
+  const tmp = dest + '.helper-tmp';
+  try {
+    let first = true;
+    for (const { file, entry } of pf.pieces) {
+      let crc = 0;
+      let size = 0;
+      const check = new Transform({
+        transform(chunk, _enc, cb) {
+          crc = Pack.crcUpdate(crc, chunk);
+          size += chunk.length;
+          cb(null, chunk);
+        },
+      });
+      await pipeline(entryStream(file, entry), check, fs.createWriteStream(tmp, { flags: first ? 'w' : 'a' }));
+      first = false;
+      if (size !== entry.usize || crc !== entry.crc) {
+        throw new Error(`"${path.basename(dest)}" in the pack is damaged${pf.pieces.length > 1 ? ` (in ${path.basename(file)})` : ''}. The pack may not have finished copying; send it again.`);
+      }
+    }
+    fs.renameSync(tmp, dest);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    if (/unexpected end|incorrect header|invalid/i.test(e.message)) {
+      throw new Error(`"${path.basename(dest)}" in the pack is damaged. The pack may not have finished copying; send it again.`);
+    }
+    throw e;
+  }
+}
+async function readTextOf(pf) {
+  const chunks = [];
+  for (const { file, entry } of pf.pieces) for await (const c of entryStream(file, entry)) chunks.push(c);
+  const all = Buffer.concat(chunks);
+  const ok = pf.pieces.length === 1
+    ? all.length === pf.pieces[0].entry.usize && Pack.crcUpdate(0, all) === pf.pieces[0].entry.crc
+    : all.length === pf.size;
+  if (!ok) throw new Error('The playlist inside this pack is damaged. The pack may not have finished copying; send it again.');
+  return all.toString('utf8');
+}
+
 // The folder a pack's songs go into: beside the pack, named after it.
 function songsDirFor(file) {
   const stem = path.basename(file).replace(/\.(lmmpack|zip)$/i, '');
@@ -161,27 +305,28 @@ function unpackedList(dir) {
 // Opens a pack. Returns { session, dir, unpacked, reused, missing }.
 // dirFor(session) can choose where the songs go (the mixtape's own folder, say); otherwise beside the pack.
 async function open(file, { dir, dirFor, clipsDirFor, onEvent } = {}) {
-  const entries = readEntries(file);
-  const sessEntry = entries.find((e) => e.name === Pack.SESSION_ENTRY)
-    || entries.find((e) => /(^|\/)[^/]+\.lmmhelper$/i.test(e.name));
-  if (!sessEntry) throw new Error("This zip file has no playlist helper session in it, so it isn't a song pack from the phone");
-  const prefix = sessEntry.name.includes('/') ? sessEntry.name.slice(0, sessEntry.name.lastIndexOf('/') + 1) : '';
+  const set = readPackSet(file);
+  const names = [...set.files.keys()];
+  const sessName = names.find((n) => n === Pack.SESSION_ENTRY) || names.find((n) => /(^|\/)[^/]+\.lmmhelper$/i.test(n));
+  if (!sessName) throw new Error("This zip file has no playlist helper session in it, so it isn't a song pack from the phone");
+  const prefix = sessName.includes('/') ? sessName.slice(0, sessName.lastIndexOf('/') + 1) : '';
   // cover pictures from covers/ fill in any the session itself lacks
   const covers = new Map();
-  for (const e of entries) {
-    const m = Pack.COVER_ENTRY.exec(e.name.startsWith(prefix) ? e.name.slice(prefix.length) : e.name);
-    if (!m || e.usize > 2 * 1024 * 1024) continue;
+  for (const [name, pf] of set.files) {
+    const m = Pack.COVER_ENTRY.exec(name.startsWith(prefix) ? name.slice(prefix.length) : name);
+    if (!m || pf.size > 2 * 1024 * 1024 || pf.pieces.length !== 1) continue;
+    const { file: pfile, entry: e } = pf.pieces[0];
     try {
       const chunks = [];
-      for await (const c of entryStream(file, e)) chunks.push(c);
+      for await (const c of entryStream(pfile, e)) chunks.push(c);
       const b = Buffer.concat(chunks);
       if (b.length === e.usize && Pack.crcUpdate(0, b) === e.crc) covers.set(m[1], b);
     } catch (err) {
       // a damaged picture just means that song shows its file's own cover
     }
   }
-  const session = Session.parse(Pack.mergeCovers(await readText(file, sessEntry), covers));
-  const byName = new Map(entries.map((e) => [e.name, e]));
+  const session = Session.parse(Pack.mergeCovers(await readTextOf(set.files.get(sessName)), covers));
+  const byName = new Map([...set.files].map(([n, pf]) => [n, { name: n, usize: pf.size, pf }]));
   dir = dir || (dirFor && dirFor(session)) || songsDirFor(file);
 
   const wanted = session.tracks.filter((t) => t.source === 'device' && t.packed);
@@ -259,7 +404,7 @@ async function open(file, { dir, dirFor, clipsDirFor, onEvent } = {}) {
     if (reuse) reused++;
     else {
       if (onEvent) onEvent({ type: 'unpack', title: t.title || base, done: unpacked + reused, total: wanted.length });
-      await extractTo(file, entry, dest);
+      await extractFile(entry.pf, dest);
       unpacked++;
       const list = unpackedList(dir);
       if (!list.includes(base)) fs.writeFileSync(path.join(dir, UNPACKED_LIST), JSON.stringify([...list, base]), 'utf8');
@@ -314,7 +459,7 @@ async function open(file, { dir, dirFor, clipsDirFor, onEvent } = {}) {
       if (!dest) throw new Error(`Couldn't find a free file name for the clip "${stem}" in ${clipsDir}`);
       if (!reuse) {
         if (onEvent) onEvent({ type: 'unpack', title: `clip ${path.basename(dest)}`, done: clipsUnpacked, total: 0 });
-        await extractTo(file, entry, dest);
+        await extractFile(entry.pf, dest);
         clipsUnpacked++;
         const list = unpackedList(clipsDir);
         if (!list.includes(path.basename(dest))) fs.writeFileSync(path.join(clipsDir, UNPACKED_LIST), JSON.stringify([...list, path.basename(dest)]), 'utf8');
@@ -332,7 +477,7 @@ async function open(file, { dir, dirFor, clipsDirFor, onEvent } = {}) {
   return {
     session: out,
     newShaders: session.newShaders || [],   // visuals imported on the phone, for Lazy Mixtape Maker's library
-    dir, unpacked, reused, missing, clipsUnpacked, missingClips, clipsDir,
+    dir, unpacked, reused, missing, clipsUnpacked, missingClips, clipsDir, parts: set.parts,
   };
 }
 
@@ -401,7 +546,7 @@ function findDownload(dir, t, exts) {
 // uses the files where they are. A downloaded YouTube song also remembers its link and picture.
 // Returns { file, packed, downloaded, missing, failed, left, size, songsDir }: missing are your songs whose file is
 // gone, failed are YouTube songs that couldn't be downloaded (they stay links), left are songs with no file to send.
-async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, settings = {}, outputDir, signal, packs = [], visuals = '' } = {}) {
+async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, settings = {}, outputDir, signal, packs = [], visuals = '', partMax } = {}) {
   const set = { ...Session.DEFAULT_SETTINGS, ...(session.settings || {}), ...settings };
   const songsDir = downloadsDir(outputDir, file);
   const work = path.join(songsDir, '.downloading');
@@ -440,7 +585,7 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
         f = null;
       }
       if (f && fileSize(f)) {
-        files.set(Pack.key(t), await fs.openAsBlob(f));
+        files.set(Pack.key(t), fileSource(f));
       } else left.push(Problems.songText(t, 'computer'));
       tracks.push(t);
       continue;
@@ -454,7 +599,7 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
             fs.mkdirSync(songsDir, { recursive: true });
             const ext = path.extname(hit.entry.name).toLowerCase();
             const dest = path.join(songsDir, `${Names.safeName(Names.displayName(t), 140)} [${t.videoId}]${ext}`);
-            await extractTo(hit.file, hit.entry, dest);
+            await extractFile(hit.entry, dest);
             where = dest;
           } catch (e) {
             where = null;
@@ -500,7 +645,7 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
     const { path: _p, fromPack, file: _f, tagged, url, videoId, spotifyId, computerPath, packed, ...rest } = t;
     const d = { ...rest, source: 'device', filename: path.basename(where), size: fileSize(where), computerPath: where };
     if (t.source === 'youtube') d.ytUrl = url;
-    files.set(Pack.key(d), await fs.openAsBlob(where));
+    files.set(Pack.key(d), fileSource(where));
     tracks.push(d);
   }
   try {
@@ -525,17 +670,28 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
     }
     const clip = { filename: path.basename(where), size: fileSize(where), computerPath: where, ...yt };
     tracks[i] = { ...t, clip };
-    files.set(Pack.clipKey(tracks[i]), await fs.openAsBlob(where));
+    files.set(Pack.clipKey(tracks[i]), fileSource(where));
   }
-  const res = await Pack.pack({ ...session, tracks }, files, Session, onProgress, { visuals });
-  const tmp = `${file}.saving-${process.pid}`;
+  // Over 4 GB, the pack comes in parts beside each other: "<name>.lmmpack", "<name>.part2.lmmpack"…
+  const base = path.basename(file).replace(/\.lmmpack$/i, '');
+  const res = await Pack.pack({ ...session, tracks }, files, Session, onProgress, { visuals, partBase: base, ...(partMax ? { partMax, minPiece: 0 } : {}) });
+  const dir = path.dirname(file);
+  const outs = res.parts.map((p, i) => (i === 0 ? file : path.join(dir, Pack.partFileName(base, i + 1))));
+  enoughSpace(dir, res.size);
+  // every part is written under another name first, and only once they're all whole do they take the old ones' place
+  const tmps = outs.map((o) => `${o}.saving-${process.pid}`);
   try {
-    await pipeline(Readable.fromWeb(res.blob.stream()), fs.createWriteStream(tmp));
-    fs.renameSync(tmp, file);
+    for (let i = 0; i < outs.length; i++) {
+      if (stopped()) throw new Error('Stopped');
+      if (outs.length > 1) onEvent({ type: 'stage', text: `Writing part ${i + 1} of ${outs.length}: ${path.basename(outs[i])} (${Pack.sizeText(res.parts[i].blob.size)})…` });
+      await writeOut(res.parts[i].blob, tmps[i], stopped);
+    }
+    for (let i = 0; i < outs.length; i++) fs.renameSync(tmps[i], outs[i]);
   } catch (e) {
-    fs.rmSync(tmp, { force: true });
+    for (const t of tmps) fs.rmSync(t, { force: true });
     throw e;
   }
+  const staleParts = removeStaleParts(dir, base, outs.length, res.id);
   // The YouTube songs downloaded for the pack are in the pack now, which is the one copy that's needed: Build takes
   // them out of it later (see fromPacks) instead of downloading them again. So the downloads are deleted.
   let cleared = 0;
@@ -554,7 +710,88 @@ async function save(file, session, { onProgress, onEvent = () => {}, ytdlp, sett
   } catch (e) {
     // not empty: other mixes' downloads
   }
-  return { file, packed: res.packed, clips: res.clips, clipsMissing, downloaded, missing, failed, left, size: res.blob.size, songsDir, cleared };
+  return { file, parts: outs, staleParts, packed: res.packed, clips: res.clips, clipsMissing, downloaded, missing, failed, left, size: res.size, songsDir, cleared };
+}
+
+// A file on this computer as a source the pack code reads a few MB at a time (see shared/songpack.js bytesOf).
+// (Node's own fs.openAsBlob gets the size of a file over 4 GB wrong, so it isn't used.)
+function fileSource(file) {
+  const size = fs.statSync(file).size;
+  return {
+    lazy: true, size, type: '', name: path.basename(file),
+    async read(start, end) {
+      end = Math.min(end, size);
+      const len = Math.max(0, end - start);
+      const b = Buffer.alloc(len);
+      const fh = await fs.promises.open(file, 'r');
+      try {
+        let got = 0;
+        while (got < len) {
+          const { bytesRead } = await fh.read(b, got, len - got, start + got);
+          if (!bytesRead) throw new Error(`${path.basename(file)} is shorter than it was (it changed while the pack was being made)`);
+          got += bytesRead;
+        }
+      } finally {
+        await fh.close();
+      }
+      return new Uint8Array(b.buffer, b.byteOffset, len);
+    },
+  };
+}
+
+// Writes a pack (a Blob, or a lazy source) to a file, 8 MB at a time.
+async function writeOut(blob, to, stopped) {
+  if (!blob.lazy) {
+    await pipeline(Readable.fromWeb(blob.stream()), fs.createWriteStream(to));
+    return;
+  }
+  const fh = await fs.promises.open(to, 'w');
+  try {
+    const STEP = 8 * 1024 * 1024;
+    for (let off = 0; off < blob.size; off += STEP) {
+      if (stopped && stopped()) throw new Error('Stopped');
+      const b = await blob.read(off, Math.min(off + STEP, blob.size));
+      await fh.write(b, 0, b.length, off);
+    }
+  } finally {
+    await fh.close();
+  }
+}
+
+// Is there room in `dir` for `bytes` more (and a little over)? Says how much is needed and free if not.
+function enoughSpace(dir, bytes) {
+  let free = Infinity;
+  try {
+    const st = fs.statfsSync(dir);
+    free = Number(st.bavail) * Number(st.bsize);
+  } catch (e) {
+    return;   // can't tell: the write itself will say if it runs out
+  }
+  if (free < bytes + 16 * 1024 * 1024) {
+    const e = new Error(`There isn't enough free space in ${dir} for the pack: it needs ${Pack.sizeText(bytes)} and there's ${Pack.sizeText(free)} free. Free some space or save it somewhere else.`);
+    e.plain = true;
+    throw e;
+  }
+}
+
+// Parts of an earlier, bigger save of the same pack that this save doesn't have (its part 4, say, when it now comes in
+// 3): they'd only be confusing. Only files that say they're parts of a pack are removed.
+function removeStaleParts(dir, base, parts, id) {
+  const gone = [];
+  for (let k = Math.max(2, parts + 1); k <= 999; k++) {
+    const f = path.join(dir, Pack.partFileName(base, k));
+    if (!fs.existsSync(f)) break;
+    try {
+      const info = partInfo(f);
+      if (info.manifest && info.manifest.id !== id) {
+        fs.rmSync(f);
+        gone.push(f);
+      }
+    } catch (e) {
+      // not a pack part: left alone
+    }
+  }
+  return gone;
 }
 
 // Finds YouTube songs inside saved packs, so Build can take them from there instead of downloading them again.
@@ -565,12 +802,12 @@ function fromPacks(packFiles) {
     if (cache.has(file)) return cache.get(file);
     let out = [];
     try {
-      const entries = readEntries(file);
-      const sessEntry = entries.find((e) => e.name === Pack.SESSION_ENTRY);
-      const sess = sessEntry && Session.parse(await readText(file, sessEntry));
-      const byName = new Map(entries.map((e) => [e.name, e]));
-      out = sess ? sess.tracks.filter((t) => t.ytUrl && t.packed && byName.has(t.packed) && byName.get(t.packed).method === 0)
-        .map((t) => ({ t, entry: byName.get(t.packed) })) : [];
+      const set = readPackSet(file);
+      const sessPf = set.files.get(Pack.SESSION_ENTRY);
+      const sess = sessPf && Session.parse(await readTextOf(sessPf));
+      const ok = (n) => set.files.has(n) && set.files.get(n).pieces.every((p) => p.entry.method === 0);
+      out = sess ? sess.tracks.filter((t) => t.ytUrl && t.packed && ok(t.packed))
+        .map((t) => ({ t, entry: { ...set.files.get(t.packed), name: t.packed } })) : [];
     } catch (e) {
       out = [];
     }
@@ -593,8 +830,8 @@ function fromPacks(packFiles) {
 
 // Takes one song out of a pack into `dir` (under a free name, or the same file if it's already there).
 async function extractSong(file, entryName, dir, wantName) {
-  const entries = readEntries(file);
-  const entry = entries.find((e) => e.name === entryName);
+  const pf = readPackSet(file).files.get(entryName);
+  const entry = pf && { name: entryName, usize: pf.size, pf };
   if (!entry || !/(^|\/)songs\/[^/]+$/.test(entry.name)) throw new Error("That song isn't in the pack");
   const inPack = path.basename(entry.name);
   const own = String(wantName || '').split(/[\\/]/).pop();
@@ -611,7 +848,7 @@ async function extractSong(file, entryName, dir, wantName) {
     }
     if (st && !(st.isFile() && st.size === entry.usize)) continue;
     if (!st) {
-      await extractTo(file, entry, cand);
+      await extractFile(entry.pf, cand);
       const base = path.basename(cand);
       const list = unpackedList(dir);
       if (!list.includes(base)) fs.writeFileSync(path.join(dir, UNPACKED_LIST), JSON.stringify([...list, base]), 'utf8');
@@ -634,4 +871,4 @@ async function readAll(file, max = 512 * 1024 * 1024) {
   return out;
 }
 
-module.exports = { readAll, extractSong, readEntries, open, save, isPack, songsDirFor, downloadsDir, findDownload, fromPacks, extractTo, unpackedList, UNPACKED_LIST, DOWNLOADS_DIR };
+module.exports = { readPackSet, extractFile, readAll, extractSong, readEntries, open, save, isPack, songsDirFor, downloadsDir, findDownload, fromPacks, extractTo, unpackedList, UNPACKED_LIST, DOWNLOADS_DIR };

@@ -188,7 +188,7 @@ async function build({ session, parentDir, ytdlp, ffmpeg, packs = [], onEvent = 
           if (inPack) {
             fs.mkdirSync(work, { recursive: true });
             const tmp = path.join(work, `from-pack${path.extname(inPack.entry.name)}`);
-            await songPack.extractTo(inPack.file, inPack.entry, tmp);
+            await songPack.extractFile(inPack.entry, tmp);
             youtubeFile = tmp;
           }
         }
