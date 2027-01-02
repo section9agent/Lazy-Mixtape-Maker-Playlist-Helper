@@ -16,6 +16,7 @@ const lmm = require('./lmm');
 const projectEdit = require('./projectedit');
 const YtClips = require('./ytclips');
 const songPack = require('./songpack');
+const videoShrink = require('./videoshrink');
 const LP = require('../shared/lmmproject');
 const Session = require('../shared/session');
 const { LOCAL_EXTS } = require('../shared/names');
@@ -428,6 +429,32 @@ app.whenReady().then(() => {
     if (r.canceled) return null;
     const f = r.filePaths[0];
     return { filename: path.basename(f), size: fs.statSync(f).size, path: f, url: media.urlFor(f) };
+  });
+  // "Make smaller": a re-encoded copy of a song's own video or a clip (main/videoshrink.js). The copy goes in
+  // "Smaller videos (playlist helper)" in the mixtapes folder (or beside the original if that isn't set); Build
+  // moves it into the mixtape like any other file. Stop stops it.
+  handle('video:shrink', async ({ file, kind } = {}) => {
+    file = String(file || '');
+    if (!path.isAbsolute(file) || !fs.existsSync(file)) throw new Error("That video isn't on this computer any more, so it can't be made smaller");
+    if (building) throw new Error('Something else is being worked on. Wait for it to finish, then try again.');
+    const s = loadSettings();
+    const outDir = s.outputDir ? path.join(s.outputDir, 'Smaller videos (playlist helper)') : path.join(path.dirname(file), 'Smaller videos');
+    building = new AbortController();
+    const step = `Making ${path.basename(file)} smaller`;
+    send('build:event', { type: 'job', step, done: 0, total: 100 });
+    try {
+      const r = await videoShrink.shrink(bins.ffmpeg(), file, outDir, {
+        codec: s.shrinkCodec === 'h264' ? 'h264' : 'h265',
+        maxSide: s.shrinkMaxSide === undefined ? 1080 : Number(s.shrinkMaxSide) || 0,
+        sound: kind !== 'clip',
+        signal: building.signal,
+        onProgress: (f) => send('build:event', { type: 'job', step, done: Math.round(f * 100), total: 100 }),
+      });
+      if (r.kept === 'copy') Object.assign(r, { filename: path.basename(r.file), path: r.file, url: media.urlFor(r.file) });
+      return r;
+    } finally {
+      building = null;
+    }
   });
   handle('visuals:clipUrl', (file) => {
     file = String(file || '');

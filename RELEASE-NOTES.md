@@ -1,3 +1,29 @@
+## Lazy Mixtape Maker Playlist Helper 0.9.2
+
+**Make videos and clips smaller**
+
+- In a song's ✎ box, **Make this video smaller** re-encodes a song's own video, and **Make the clip smaller** (under
+  the preview, when the song uses a clip of yours) does the same for the clip. It makes a smaller copy and leaves
+  your original file exactly as it was. Press **Save** in the box to use the copy, or Cancel to keep the original;
+  Undo puts the original back too.
+- The copy is H.265 (HEVC), which packs the same picture into roughly half the space of the H.264 most phones and
+  cameras record in. Lazy Mixtape Maker plays it (it reads video with ffmpeg). In Settings, **"Make smaller" re-encodes videos
+  as** can be set to H.264 if you want the copies to preview on Linux or the Steam Deck, where the preview can't show
+  H.265.
+- Settings also sets the picture size (**…at most**): 1080p (the default), 720p, or the size it is. A 4K phone video
+  brought down to 1080p shrinks the most.
+- A song's video keeps its sound, copied across as it is, so it stays in step with the picture. A clip's copy has
+  no sound, because the mix plays clips silently.
+- There's a progress window with Stop. Stopping, or the copy coming out no smaller, leaves the original in use and
+  deletes the half-made copy. A video that's already packed tightly (say, one made smaller before) is left alone
+  rather than blurred further. It says before starting if there isn't the space for the copy.
+- **Computer:** the copies go in "Smaller videos (playlist helper)" in your mixtapes folder, and Build and Save pack
+  use them like any other file.
+- **Phone:** the copy is made by the phone's own video encoder (the same one the camera uses), so it's quick and
+  doesn't drain the battery the way a software encoder would. It keeps going with a notification if you switch
+  apps. If Android closes the app while it works, the copy is kept when it finished, and the ✎ box picks it up at
+  once next time; otherwise nothing changed and it tells you.
+
 ## Lazy Mixtape Maker Playlist Helper 0.9.1
 
 **Packs over 4 GB, in parts**

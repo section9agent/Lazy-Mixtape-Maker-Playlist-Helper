@@ -268,6 +268,79 @@ public class BackgroundWorkPlugin extends Plugin {
         });
     }
 
+    // "Make smaller": a re-encoded copy of a video ({ uri } or { directory, path }, size, out { directory, path },
+    // codec "h265"/"h264", maxSide, removeAudio, note). Answers { uri, size, encoder, width, height }.
+    @PluginMethod
+    public void shrinkVideo(PluginCall call) {
+        try {
+            if (VideoShrink.running) throw new IOException("Another video is being made smaller. Wait for it to finish.");
+            Uri in = call.getData().has("uri") ? Uri.parse(call.getString("uri")) : Uri.fromFile(fileOf(call.getString("directory"), call.getString("path")));
+            JSObject out = call.getObject("out");
+            File to = fileOf(out.getString("directory"), out.getString("path"));
+            File folder = to.getParentFile();
+            if (folder != null && !folder.isDirectory()) folder.mkdirs();
+            long size = call.getData().optLong("size", 0L);
+            long free = folder != null ? folder.getUsableSpace() : 0;
+            if (size > 0 && free > 0 && free < size + 64L * 1024 * 1024) throw new IOException("NOSPACE:needs " + size + " bytes, " + free + " free");
+            String note = call.getString("note");
+            VideoShrink.start(getContext().getApplicationContext(), in, to, !"h264".equals(call.getString("codec")), call.getData().optInt("maxSide", 1080),
+                call.getData().optBoolean("removeAudio", false), size, new VideoShrink.Done() {
+                    long last = 0;
+
+                    @Override
+                    public void progress(int pct) {
+                        JSObject e = new JSObject();
+                        e.put("job", "shrink");
+                        e.put("done", pct);
+                        e.put("total", 100);
+                        notifyListeners("fileProgress", e);
+                        long now = System.currentTimeMillis();
+                        if (note != null && now - last > 1500) {
+                            last = now;
+                            WorkNotes.progress = pct * 10;
+                            WorkNotes.max = 1000;
+                            WorkNotes.text = note + ": " + pct + "%";
+                            WorkNotes.update(getContext());
+                        }
+                    }
+
+                    @Override
+                    public void ok(File f, long n, String encoder, int width, int height) {
+                        JSObject r = new JSObject();
+                        r.put("uri", Uri.fromFile(f).toString());
+                        r.put("size", n);
+                        r.put("encoder", encoder);
+                        r.put("width", width);
+                        r.put("height", height);
+                        call.resolve(r);
+                    }
+
+                    @Override
+                    public void fail(String code, String message) {
+                        call.reject(message, code);
+                    }
+                });
+        } catch (Exception e) {
+            failed(call, e);
+        }
+    }
+
+    @PluginMethod
+    public void stopShrink(PluginCall call) {
+        VideoShrink.stop();
+        call.resolve();
+    }
+
+    // How the last "Make smaller" went (for a page that was started again while it ran): { running, out, result }.
+    @PluginMethod
+    public void shrinkStatus(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("running", VideoShrink.running);
+        r.put("out", VideoShrink.outPath);
+        r.put("result", VideoShrink.lastResult);
+        call.resolve(r);
+    }
+
     // Copies ranges of files, one after another, into one file: items [{ uri } or { directory, path }, with offset
     // and length], out { directory, path }. For a song or video that sits in pieces in a pack's parts. Answers { uri }.
     @PluginMethod

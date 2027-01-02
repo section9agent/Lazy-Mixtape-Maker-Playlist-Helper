@@ -457,3 +457,6 @@ body.drag-on { overscroll-behavior: none; }
 
 /* a long message in the video box (a file name, the player's reason) wraps inside it and scrolls if it must */
 .vis-msg { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; word-break: break-word; overflow-y: auto; }
+
+.shrink-row { margin: 2px 0 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.shrink-row .hint { margin: 0; }

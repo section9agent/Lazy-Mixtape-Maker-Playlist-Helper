@@ -1294,11 +1294,101 @@
     box.title = where ? `${text} (${where})` : text;
   }
 
+  // ---------- "Make smaller": a re-encoded copy of a song's own video, or of a clip (0.9.2) ----------
+  // The copy is made now; the song uses it once Save is pressed in the box (Cancel leaves the song as it was).
+  // The original file is never changed.
+  function shrinkableSong(t) {
+    if (!H.shrinkVideo || !t || !isVideoSong(t)) return false;
+    if (isDesktop) return (t.source === 'local' && !!t.path) || (t.source === 'device' && !!t.computerPath);
+    return t.source === 'device';
+  }
+  function showShrink() {
+    const t = state.tracks[info.index];
+    $('infoShrinkRow').classList.toggle('hidden', !shrinkableSong(t));
+    const c = vis.choice === '@clip' && vis.clip;
+    $('visShrink').classList.toggle('hidden', !H.shrinkVideo || !c || !!c.youtube || (isDesktop && !c.path && !c.computerPath));
+  }
+  // what changes on the song when it uses the smaller copy
+  function shrunkFields(t, f) {
+    // (packed: the song's place in a pack it came from is the original's, not the copy's)
+    const out = { filename: f.filename, size: f.size, packed: undefined };
+    if (isDesktop && t.source === 'local') out.path = f.path;
+    if (isDesktop && t.source === 'device') out.computerPath = f.path;
+    return out;
+  }
+  const fmtSize = (n) => window.HelperSongPack.sizeText(n);
+  async function shrinkNow(which) {
+    const t = state.tracks[info.index];
+    if (!t) return;
+    const clip = which === 'clip';
+    const src = clip ? vis.clip : { ...t, ...(info.file ? shrunkFields(t, info.file) : {}) };
+    if (!src) return;
+    const name = clip ? src.filename : (info.file ? info.file.filename : t.filename || songName(t));
+    const arg = isDesktop
+      ? { kind: which, file: clip ? src.path || src.computerPath : (src.source === 'device' ? src.computerPath : src.path) }
+      : { kind: which, track: clip ? null : src, clip: clip ? src : null };
+    const tok = info.token;
+    let r;
+    if (isDesktop) {
+      deskJob.arm(`Making ${name} smaller`, { stoppable: true, now: true });
+      try {
+        r = await H.shrinkVideo(arg);
+      } finally {
+        deskJob.end();
+      }
+    } else {
+      const prog = popup.start(`Making ${name} smaller`, ['Getting the video ready', 'Re-encoding the video'], { done: 'Video made smaller' });
+      const stop = $('progStop');
+      stop.classList.remove('hidden');
+      stop.disabled = false;
+      stop.textContent = 'Stop';
+      stop.onclick = () => {
+        stop.disabled = true;
+        stop.textContent = 'Stopping…';
+        guard(() => H.stopShrink());
+      };
+      try {
+        r = await H.shrinkVideo(arg, prog);
+      } finally {
+        stop.classList.add('hidden');
+        popup.close();
+      }
+    }
+    if (!r) return;
+    const noteBox = clip ? $('visNote') : $('infoShrinkNote');
+    if (r.kept === 'original') {
+      const why = r.after
+        ? `Re-encoded, it came out ${fmtSize(r.after)}, and the original is ${fmtSize(r.before)}, so the original stays.`
+        : `At ${fmtSize(r.before)} it's already packed about as tightly as a re-encode would make it, so making it smaller would mostly blur the picture. It stays as it is.`;
+      log(`${name} is already about as small as it gets. ${why}`);
+      noteBox.textContent = `Already about as small as it gets. ${why}`;
+      return;
+    }
+    if (tok !== info.token) {
+      log(`Made ${name} smaller (${fmtSize(r.before)} to ${fmtSize(r.size)}), but its song info box was closed meanwhile, so the song still uses the original. Press "Make smaller" again to use the copy: it's made already.`);
+      return;
+    }
+    const what = `${fmtSize(r.before)} to ${fmtSize(r.size)} (${r.codec}${r.width && r.height ? `, ${Math.min(r.width, r.height)}p` : ''})`;
+    if (clip) {
+      const { computerPath, url, packed, ...rest } = vis.clip;
+      vis.clip = { ...rest, filename: r.filename, size: r.size, ...(r.path ? { path: r.path } : {}), url: r.url || '' };
+      await showVisual();
+    } else {
+      info.file = { filename: r.filename, size: r.size, path: r.path || '' };
+      showFileName({ ...t, ...shrunkFields(t, info.file) });
+    }
+    noteBox.textContent = `Made smaller: ${what}. Press Save to use it; the original file isn't changed.`;
+    log(`Made ${name} smaller: ${what}. The ${clip ? 'clip' : 'song'} uses the smaller copy once you press Save in its box; the original file isn't changed.${r.note ? ` ${r.note}` : ''}`, 'good');
+  }
+  $('infoShrink').addEventListener('click', (e) => guard(() => shrinkNow('song'), e.currentTarget, 'make the video smaller'));
+  $('visShrink').addEventListener('click', (e) => guard(() => shrinkNow('clip'), e.currentTarget, 'make the clip smaller'));
+
   // (again: the box as it was when the phone app was put away and Android closed it, its changes still unsaved)
   async function openInfo(i, again) {
     const t = state.tracks[i];
     if (!t) return;
-    Object.assign(info, { index: i, cover: t.cover, pending: {}, ownCover: null, token: info.token + 1, found: null, chosen: -1 });
+    Object.assign(info, { index: i, cover: t.cover, pending: {}, ownCover: null, token: info.token + 1, found: null, chosen: -1, file: null });
+    $('infoShrinkNote').textContent = '';
     ytSearchToken++;   // an earlier song's music video search is left behind
     vis.ytFound = null;
     $('visYtFound').classList.add('hidden');
@@ -1446,6 +1536,8 @@
     const artist = $('infoArtist').value.trim();
     const next = { ...t, noVocals: $('infoNoVocals').checked };
     if (!next.noVocals) delete next.noVocals;
+    // the smaller copy of the song's video made in this box ("Make this video smaller")
+    if (info.file) Object.assign(next, shrunkFields(t, info.file));
     const changed = title !== t.title || artist !== (t.artist || '') || info.cover !== t.cover;
     if (changed || t.infoEdited) {
       Object.assign(next, { infoEdited: true, title, artist });
@@ -2002,6 +2094,7 @@
   }
 
   async function showVisual() {
+    showShrink();
     vis.kind = '';
     vis.gif = '';
     vis.gifStill = '';
@@ -3158,6 +3251,8 @@
     $('setBitrate').value = String(s.bitrate || 320);
     $('setFormat').value = s.audioFormat === 'flac' ? 'flac' : 'mp3';
     $('setVideos').value = s.videos === 'audio' ? 'audio' : 'video';
+    $('setShrinkCodec').value = s.shrinkCodec === 'h264' ? 'h264' : 'h265';
+    $('setShrinkSize').value = s.shrinkMaxSide === undefined ? '1080' : String(Number(s.shrinkMaxSide) || 0);
     $('bitrateField').classList.toggle('hidden', !isDesktop || s.audioFormat === 'flac');
     $('setUpdates').checked = s.checkUpdates !== false;
     if (isDesktop) {
@@ -3240,6 +3335,8 @@
     $('bitrateField').classList.toggle('hidden', e.target.value === 'flac');
   });
   $('setVideos').addEventListener('change', async (e) => { state.settings = await H.setSettings({ videos: e.target.value }); });
+  $('setShrinkCodec').addEventListener('change', async (e) => { state.settings = await H.setSettings({ shrinkCodec: e.target.value }); });
+  $('setShrinkSize').addEventListener('change', async (e) => { state.settings = await H.setSettings({ shrinkMaxSide: Number(e.target.value) }); });
   $('updYtdlp').addEventListener('click', (e) => guard(async () => {
     $('toolStatus').textContent = 'downloading the newest yt-dlp…';
     const v = await H.updateYtdlp();

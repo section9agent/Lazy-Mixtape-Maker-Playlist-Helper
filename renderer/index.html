@@ -169,6 +169,13 @@
         <select id="setVideos"><option value="video">Keep the video (MP4)</option><option value="audio">Just the sound (as MP3 or FLAC)</option></select>
       </label>
       <p class="hint desktop-only">YouTube's own sound is already compressed, so FLAC can't add detail back; it just avoids squeezing it a second time into MP3.</p>
+      <label class="field">"Make smaller" re-encodes videos as
+        <select id="setShrinkCodec"><option value="h265">H.265 (about half the size; Windows, Mac and phones preview it)</option><option value="h264">H.264 (bigger, but every preview plays it, Linux too)</option></select>
+      </label>
+      <label class="field">…at most
+        <select id="setShrinkSize"><option value="1080">1080p (Full HD)</option><option value="720">720p (smaller still)</option><option value="0">the size it is</option></select>
+      </label>
+      <p class="hint">"Make this video smaller" in a song's ✎ box makes a re-encoded copy of its video or clip and uses that instead. The original file is never changed. Lazy Mixtape Maker reads either kind.</p>
       <div class="field desktop-only">Files that open in the helper when double-clicked
         <div id="setFileTypes" class="filetypes"></div>
         <p id="fileTypesNote" class="hint"></p>
@@ -212,6 +219,7 @@
         </div>
         <div class="info-fields">
           <p id="infoFileName" class="file-name"></p>
+          <p id="infoShrinkRow" class="shrink-row hidden"><button type="button" id="infoShrink" class="small ghost" title="Re-encode a copy of this video so it takes less space. The original file isn't touched.">Make this video smaller</button> <span id="infoShrinkNote" class="hint"></span></p>
           <label class="field">Title <input id="infoTitle" type="text" maxlength="200"></label>
           <label class="field">Artist <input id="infoArtist" type="text" maxlength="200"></label>
           <label class="check"><input id="infoNoVocals" type="checkbox"> Remove vocals</label>
@@ -230,6 +238,7 @@
           <select id="visSelect" class="hidden" aria-label="Visual while this song plays"></select>
           <button type="button" id="visPick" class="vis-pick" aria-haspopup="listbox" aria-label="Visual while this song plays"><span class="vp-thumb"></span><span class="vp-name"></span><span class="vp-caret">▾</span></button>
           <button type="button" id="visClip" class="small">Choose clip…</button>
+          <button type="button" id="visShrink" class="small ghost hidden" title="Re-encode a copy of this clip so it takes less space. The original file isn't touched.">Make the clip smaller</button>
           <button type="button" id="visPlay" class="small ghost">▶ Play the song with it</button>
         </div>
         <div id="visList" class="vis-list hidden" role="listbox" aria-label="Visuals">

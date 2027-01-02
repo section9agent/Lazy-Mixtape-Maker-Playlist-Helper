@@ -2326,6 +2326,124 @@
     return (await keptPlayable(k, 'clip')) || '';
   }
 
+  // ---------- "Make smaller" (0.9.2) ----------
+  // A re-encoded copy of a song's own video or a clip, made by Android's own video encoder (BackgroundWorkPlugin
+  // shrinkVideo). The copy is one of the app's own files, like a song it keeps; the original (a file on the phone,
+  // the app's copy, or the song inside a saved pack) isn't touched. A copy made before for the same file and the
+  // same settings is used again at once (say the box was closed, or Android closed the app, before it was saved).
+  const SHRUNK_KEY = 'lmmh-shrunk';
+  const SHRINK_PENDING = 'lmmh-shrink-pending';
+  const shrunkList = () => { try { return JSON.parse(localStorage.getItem(SHRUNK_KEY) || '{}'); } catch (e) { return {}; } };
+  const shrinkKey = (key, codec, side) => `${key}|${codec}|${side}`;
+  const shrinkStem = (name) => String(name || 'video').replace(/\.[^.]+$/, '').replace(/ \(smaller\)$/, '');
+  const codecOf = (encoder, asked) => (/hevc|h265|265/i.test(encoder || '') ? 'H.265' : /avc|h264|264/i.test(encoder || '') ? 'H.264' : asked === 'h264' ? 'H.264' : 'H.265');
+  // where a kept video can be read as a whole file
+  async function videoSource(key, track, prog) {
+    if (keeping || keepQueue.length) await waitForCopies(prog);   // (a video just picked is still being copied in)
+    let k = keptIndex()[key];
+    if (!k && !picked.has(key)) {
+      await relinkFromPacks([track]).catch(() => 0);
+      k = keptIndex()[key];
+    }
+    if (k && !k.pack && k.path) return { directory: 'DATA', path: k.path };
+    if (k && k.pack) {
+      await keptPlayable(key, 'shrink');   // copied out of the pack into a playing file first
+      const pf = playFiles.get(key);
+      if (pf) return { directory: 'CACHE', path: pf.path };
+    }
+    const f = picked.get(key);
+    if (f && f.uri) return { uri: f.uri };
+    throw new Error("The video isn't on this phone any more (or the app lost track of it). Open the pack it's in again, or pick it again");
+  }
+  async function shrinkVideo(arg, prog) {
+    if (!hasNative('shrinkVideo')) throw new Error("This version of the app can't make videos smaller. Update the app.");
+    const p = prog || NO_PROGRESS;
+    const s = settings();
+    const codec = s.shrinkCodec === 'h264' ? 'h264' : 'h265';
+    const side = s.shrinkMaxSide === undefined ? 1080 : Number(s.shrinkMaxSide) || 0;
+    const clip = arg.kind === 'clip';
+    const src = clip ? arg.clip : arg.track;
+    const key = clip ? Pack.clipKey({ clip: arg.clip }) : Pack.key(arg.track);
+    const name = `${shrinkStem(src.filename)} (smaller).mp4`;
+    const size = Number(src.size) || 0;
+    const newKeyFor = (n) => (clip ? Pack.clipKey({ clip: { filename: name, size: n } }) : Pack.key({ ...arg.track, filename: name, size: n }));
+    const result = (n, uri, codecName, width, height) => ({ kept: 'copy', filename: name, size: n, before: size, codec: codecName, width, height, url: Cap.convertFileSrc(uri) });
+    // made before?
+    const had = shrunkList()[shrinkKey(key, codec, side)];
+    if (had) {
+      const k = keptIndex()[newKeyFor(had.size)];
+      if (k && k.path === had.path) {
+        try {
+          await P.Filesystem.stat({ path: had.path, directory: 'DATA' });
+          return result(had.size, k.uri, had.codec, had.width, had.height);
+        } catch (e) { /* gone: made again */ }
+      }
+    }
+    p.step(0);
+    p.set(0, 0, src.filename || '');
+    const from = await videoSource(key, clip ? { visual: '@clip', clip: arg.clip } : arg.track, p);
+    let h = 0x811c9dc5;
+    for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 0x01000193) >>> 0;
+    const out = `${KEPT_DIR}/smaller-${h.toString(16)}-${Date.now().toString(36)}.mp4`;
+    p.step(1);
+    localStorage.setItem(SHRINK_PENDING, JSON.stringify({ key, out, name, size, codec, side, clip, track: clip ? null : arg.track, at: Date.now() }));
+    let r;
+    try {
+      r = await nativeJob('shrinkVideo', { ...from, size, out: { directory: 'DATA', path: out }, codec, maxSide: side, removeAudio: clip, note: `Making ${src.filename || 'the video'} smaller` },
+        (done, total) => p.set(done, total, src.filename || ''));
+    } catch (e) {
+      if (e && e.code === 'STOPPED') throw new Error('Stopped. The video is as it was.');
+      if (e && e.code === 'SMALL') return { kept: 'original', before: size, after: 0 };
+      throw nativeError(e, 'making the video smaller');
+    } finally {
+      localStorage.removeItem(SHRINK_PENDING);
+    }
+    return adoptShrunk({ key, out, name, size, codec, side, clip, track: arg.track }, Number(r.size), r.uri, codecOf(r.encoder, codec), Number(r.width) || 0, Number(r.height) || 0);
+  }
+  // a finished copy becomes one of the app's own files (or is deleted if it isn't smaller)
+  async function adoptShrunk(job, n, uri, codecName, width, height) {
+    if (!(n > 0) || n >= job.size * 0.95) {
+      await P.Filesystem.deleteFile({ path: job.out, directory: 'DATA' }).catch(() => {});
+      return { kept: 'original', before: job.size, after: n };
+    }
+    const newKey = job.clip ? Pack.clipKey({ clip: { filename: job.name, size: n } }) : Pack.key({ ...(job.track || {}), filename: job.name, size: n });
+    const idx = keptIndex();
+    idx[newKey] = { path: job.out, uri, name: job.name, size: n, type: 'video/mp4' };
+    setKeptIndex(idx);
+    await flushKept().catch(() => {});
+    const list = shrunkList();
+    list[shrinkKey(job.key, job.codec, job.side)] = { path: job.out, size: n, codec: codecName, width, height };
+    localStorage.setItem(SHRUNK_KEY, JSON.stringify(list));
+    return { kept: 'copy', filename: job.name, size: n, before: job.size, codec: codecName, width, height, url: Cap.convertFileSrc(uri) };
+  }
+  // At start: a "Make smaller" that was going when Android closed the app. If the app's own code finished it
+  // (or is still at it), its copy is kept for the next "Make smaller" of that video; otherwise nothing changed.
+  async function finishCutShortShrink() {
+    let job = null;
+    try {
+      job = JSON.parse(localStorage.getItem(SHRINK_PENDING) || 'null');
+    } catch (e) { /* unreadable */ }
+    if (!job || !hasNative('shrinkStatus')) return;
+    let st = await BW.shrinkStatus().catch(() => null);
+    const mine = () => st && st.out && String(st.out).endsWith(job.out);
+    while (mine() && st.running) {
+      await new Promise((r) => setTimeout(r, 2000));
+      st = await BW.shrinkStatus().catch(() => null);
+    }
+    localStorage.removeItem(SHRINK_PENDING);
+    const ok = mine() && /^OK\t/.test(st.result || '');
+    if (ok) {
+      const [, n, enc, w, h] = st.result.split('\t');
+      const uri = (await P.Filesystem.getUri({ path: job.out, directory: 'DATA' }).catch(() => ({}))).uri || '';
+      const r = await adoptShrunk(job, Number(n), uri, codecOf(enc, job.codec), Number(w) || 0, Number(h) || 0);
+      if (r.kept === 'copy') note(`The smaller copy of ${job.name.replace(/ \(smaller\)\.mp4$/, '')} (${Pack.sizeText(job.size)} to ${Pack.sizeText(r.size)}) was finished while the app was away. Open its ✎ box and press "Make smaller" again to use it: it's ready, nothing to wait for.`, 'good');
+      return;
+    }
+    await P.Filesystem.deleteFile({ path: `${job.out}.part`, directory: 'DATA' }).catch(() => {});
+    note(`Making ${job.name.replace(/ \(smaller\)\.mp4$/, '')} smaller was cut short when Android closed the app, so nothing changed: the video is as it was. Press "Make smaller" in its ✎ box to try again.`);
+  }
+  if (P.Filesystem) setTimeout(() => { finishCutShortShrink().catch(() => {}); }, 3000);
+
   const unsupported = () => Promise.reject(new Error('This happens in the desktop app'));
 
   window.helper = {
@@ -2382,6 +2500,8 @@
     autoload,
     saveProgress,
     pickClip,
+    shrinkVideo,
+    stopShrink: async () => { if (hasNative('stopShrink')) await BW.stopShrink(); },
     clipUrl,
     // Songs and music videos (Lazy Mixtape Maker reads MP4, MKV, MOV, WEBM, AVI and M4V too).
     pickFiles,

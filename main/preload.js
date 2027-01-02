@@ -71,6 +71,7 @@ contextBridge.exposeInMainWorld('helper', {
   visualMedia: (name) => call('visuals:mediaUrl', name),
   vlmThumb: (id) => call('visuals:vlmThumb', id),
   pickClip: () => call('visuals:pickClip'),
+  shrinkVideo: (o) => call('video:shrink', o),
   clipUrl: (clip) => call('visuals:clipUrl', clip && clip.path),
   onBuildEvent: (fn) => on('build:event', fn),
   onMatchProgress: (fn) => on('match:progress', fn),
